@@ -9,7 +9,7 @@ import androidx.health.connect.client.request.ReadRecordsRequest
 import androidx.health.connect.client.time.TimeRangeFilter
 import java.time.*
 import java.time.format.DateTimeFormatter
-import id.harness.hcbridge.logic.SleepMath
+import id.harness.hcbridge.logic.SleepTimelineMath as Sleep
 import kotlinx.coroutines.CancellationException
 
 /** Consumer data vocabulary. Values originate in Health Connect, not estimated or fetched from the cloud UI. */
@@ -34,7 +34,8 @@ object ConsumerMetrics {
     )
     val keys: List<String> = specs.keys.toList()
     data class Reading(val value: Double? = null, val points: List<Pair<Long,Double>> = emptyList(), val at: Long? = null,
-                       val state: String = "empty", val origin: String? = null, val note: String? = null)
+                       val state: String = "empty", val origin: String? = null, val note: String? = null,
+                       val sleepSession:Sleep.Session?=null)
     fun normal(key: String) = when(key) { "hr" -> "heart_rate"; "body" -> "weight"; else -> key }
     private fun spec(key: String) = specs[normal(key)] ?: specs.getValue("heart_rate")
     fun title(key: String) = spec(key).let { AppLanguage.t(it.zh,it.en) }
@@ -117,16 +118,20 @@ object ConsumerMetrics {
                 ok(latest?.second,samples.map{it.first to it.second},latest?.first,latest?.third)
             }
             "sleep" -> {
-                val from=if(overview) end.minusSeconds(8*86400) else start.minusSeconds(86400)
-                val j=HcQuery.sleep(client,from.toString(),end.toString()).getJSONArray("sessions")
-                val rows=(0 until j.length()).map{j.getJSONObject(it)}
-                val selected=if(overview) rows else rows.filter{it.optString("end").take(10)>=date.minusDays((days-1).toLong()).toString()}
-                val main=SleepMath.latestMainIndex(selected.map{SleepMath.NightSession(it.optString("end"),it.optDouble("minutes"))})?.let{selected[it]}
-                fun valOf(o:org.json.JSONObject)=o.optDouble("asleep_minutes").takeIf{it.isFinite()}?:o.optDouble("minutes")
-                fun time(o:org.json.JSONObject)=runCatching{LocalDateTime.parse(o.getString("end"),DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")).atZone(zone).toEpochSecond()}.getOrNull()
-                val p=selected.groupBy{it.optString("end").take(10)}.values.mapNotNull{day->day.maxByOrNull{it.optDouble("minutes")}?.let{ o-> time(o)?.let{it to valOf(o)} }}
-                ok(main?.let{valOf(it)},p,main?.let{time(it)},main?.optString("origin"),
-                    main?.let { it.optString("end").take(10)+" · "+if(it.optDouble("asleep_minutes").isFinite()) AppLanguage.t("实际睡眠","Asleep") else AppLanguage.t("会话时长","Session duration") })
+                val first=if(overview)date.minusDays(7) else date.minusDays(days-1L)
+                val sessions=SleepTimelineData.read(client,first,date,zone)
+                val main=Sleep.latestMain(sessions,zone)
+                val measured=main?.let{Sleep.measuredSeconds(it)}
+                val points=sessions.groupBy{Sleep.wakeDate(it,zone)}.values.mapNotNull{items->
+                    Sleep.latestMain(items,zone)?.let{it.end to ((Sleep.measuredSeconds(it)?:it.seconds)/60.0)}
+                }
+                val note=main?.let{
+                    val wake=Sleep.wakeDate(it,zone)
+                    (if(wake!=date)wake.toString()+" · " else "")+
+                        SleepTimelineView.clock(it.start)+" – "+SleepTimelineView.clock(it.end)+
+                        (if(measured==null)AppLanguage.t(" · 会话"," · Session") else "")
+                }
+                ok(main?.let{(measured?:it.seconds)/60.0},points,main?.end,main?.origin,note).copy(sleepSession=main)
             }
             "spo2" -> instantRecords<OxygenSaturationRecord>(client,start,end,overview, {it.time},{it.percentage.value})
             "respiratory_rate" -> instantRecords<RespiratoryRateRecord>(client,start,end,overview,{it.time},{it.rate})

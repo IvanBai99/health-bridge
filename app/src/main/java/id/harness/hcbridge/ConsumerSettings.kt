@@ -35,9 +35,10 @@ class ConsumerSettings(
 ) {
     private val t = AppLanguage::t
     private val ui = SettingsUi(activity)
-    private val content = ui.column()
+    private val content = ui.column(12)
     val root: ScrollView = ScrollView(activity).apply {
         isFillViewport = true
+        isVerticalScrollBarEnabled=false
         addView(content, android.widget.FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     }
     private var page = "settings"
@@ -95,37 +96,37 @@ class ConsumerSettings(
             contentDescription = "Health Bridge"
             setOnClickListener { onBrandTap() }
         }
-        row.addView(logo, LinearLayout.LayoutParams(activity.dp(56), activity.dp(56)))
+        row.addView(logo, LinearLayout.LayoutParams(activity.dp(42), activity.dp(42)))
         val labels = ui.column(0).apply { setPadding(activity.dp(14),0,0,0); addView(ui.title(text)); addView(ui.note(subtitle)) }
         row.addView(labels, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         body.addView(row)
-        add(ui.card(body, true))
+        add(ui.card(body, true, 12))
     }
 
     private fun settingsPage() {
         brandCard(if (connected()) t("已连接", "Connected") else t("连接小米账号", "Connect Xiaomi account"),
             "Health Bridge")
         add(ui.group(
-            ui.row(t("小米账号", "Xiaomi account"), if (connected()) t("已登录", "Signed in") else t("未登录", "Not signed in")) { show("account") },
+            ui.row(t("小米账号", "Xiaomi account"), if (connected()) t("已登录", "Signed in") else t("未登录", "Not signed in"),"account") { show("account") },
             ui.row(t("管理 Health Connect 权限", "Manage Health Connect permissions"),
-                if (snapshot?.hcOk == false) t("需要设置", "Setup needed") else null) { activity.startActivity(Intent(activity, FixActivity::class.java)) }
+                if (snapshot?.hcOk == false) t("需要设置", "Setup needed") else null,"shield") { activity.startActivity(Intent(activity, FixActivity::class.java)) }
         ))
         add(ui.group(
-            ui.toggle(t("自动同步", "Auto sync"), !Prefs.autoSyncPaused(activity)) { enabled ->
+            ui.toggleRow(t("自动同步", "Auto sync"), !Prefs.autoSyncPaused(activity), "sync") { enabled ->
                 Prefs.setAutoSyncPaused(activity, !enabled); SyncWorker.schedule(activity); onRefresh()
             },
-            ui.row(t("同步间隔", "Sync schedule"), intervalLabel()) { show("schedule") }
+            ui.row(t("同步间隔", "Sync schedule"), intervalLabel(),"clock") { show("schedule") }
         ))
         add(ui.group(
-            ui.row(t("历史导入", "History import")) { openHistory() },
-            ui.row(t("数据来源", "Data sources"), if (Prefs.preferXiaomiCloudSteps(activity)) t("小米云优先", "Xiaomi cloud preferred") else t("补充缺失", "Fill missing")) { show("sources") }
+            ui.row(t("历史导入", "History import"),icon="history") { openHistory() },
+            ui.row(t("数据来源", "Data sources"), if (Prefs.preferXiaomiCloudSteps(activity)) t("小米云优先", "Xiaomi cloud preferred") else t("补充缺失", "Fill missing"),"source") { show("sources") }
         ))
         add(ui.group(
-            ui.row(t("界面模式", "App mode")) { onMode() },
-            ui.row(t("外观", "Appearance")) { show("appearance") },
-            ui.row(t("语言", "Language"), if (AppLanguage.english) "English" else "简体中文") { onLanguage() }
+            ui.row(t("界面模式", "App mode"),icon="mode") { onMode() },
+            ui.row(t("外观", "Appearance"),icon="appearance") { show("appearance") },
+            ui.row(t("语言", "Language"), if (AppLanguage.english) "English" else "简体中文","language") { onLanguage() }
         ))
-        add(ui.group(ui.row(t("关于与隐私", "About and privacy")) { show("about") }))
+        add(ui.group(ui.row(t("关于与隐私", "About and privacy"),icon="about") { show("about") }))
     }
 
     private fun accountPage() {
@@ -370,36 +371,50 @@ private class SettingsUi(private val c: AppCompatActivity) {
         setTextColor(m3("colorOnSurfaceVariant"))
         setPadding(0, dp(4), 0, dp(8))
     }
-    fun card(body: View, highlighted: Boolean = false): MaterialCardView = MaterialCardView(c).apply {
-        radius = dp(22).toFloat()
+    fun card(body: View, highlighted: Boolean = false, padding:Int=12): MaterialCardView = MaterialCardView(c).apply {
+        radius = dp(18).toFloat()
         cardElevation = 0f
         strokeWidth = 0
         // Neutral surface containers avoid strong dynamic-color fills on dark themes.
-        setCardBackgroundColor(m3(if (highlighted) "colorSurfaceContainerHigh" else "colorSurfaceContainer"))
-        layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(12) }
-        val box = column(16)
+        setCardBackgroundColor(if(highlighted)ConsumerPalette.forMetric(this,"steps").background else m3("colorSurfaceContainer"))
+        layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(8) }
+        val box = column(padding)
         box.addView(body, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         addView(box)
     }
-    fun row(label: String, sub: String? = null, action: () -> Unit): View = LinearLayout(c).apply {
+    fun row(label: String, sub: String? = null, icon:String?=null, action: () -> Unit): View = LinearLayout(c).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        minimumHeight = dp(56)
+        minimumHeight = dp(54)
         isClickable = true; isFocusable = true
         setOnClickListener { action() }
         val attrs = c.obtainStyledAttributes(intArrayOf(android.R.attr.selectableItemBackground))
         foreground = attrs.getDrawable(0)
         attrs.recycle()
-        val labels = column(0).apply { addView(title(label)); if(sub != null) addView(note(sub)) }
+        if(icon!=null)addView(MetricGlyph(c,icon,ConsumerPalette.forMetric(this,"steps").accent),
+            LinearLayout.LayoutParams(dp(24),dp(24)).apply{marginEnd=dp(12)})
+        val labels=column(0).apply{
+            setPadding(0,dp(5),dp(5),dp(5))
+            addView(TextView(c).apply{text=label;textSize=15f;setTextColor(m3("colorOnSurface"))})
+            if(sub!=null)addView(TextView(c).apply{
+                text=sub;textSize=12f;setTextColor(m3("colorOnSurfaceVariant"))
+            })
+        }
         addView(labels, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         addView(TextView(c).apply { text = "›"; textSize = 24f; setTextColor(m3("colorOnSurfaceVariant")); importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
     }
     fun group(vararg rows: View) = card(column(0).apply {
         rows.forEachIndexed { index, view ->
-            if (index > 0) addView(View(c).apply { setBackgroundColor(m3("colorOutlineVariant")) }, LinearLayout.LayoutParams(MATCH_PARENT, dp(1)))
+            if (index > 0) addView(View(c).apply { setBackgroundColor(m3("colorOutlineVariant")) }, LinearLayout.LayoutParams(MATCH_PARENT, dp(1)).apply{marginStart=dp(36)})
             addView(view, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }
-    })
+    },padding=8)
+    fun toggleRow(label:String,value:Boolean,icon:String,change:(Boolean)->Unit)=LinearLayout(c).apply{
+        orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL
+        addView(MetricGlyph(c,icon,ConsumerPalette.forMetric(this,"steps").accent),
+            LinearLayout.LayoutParams(dp(24),dp(24)).apply{marginEnd=dp(12)})
+        addView(toggle(label,value,change),LinearLayout.LayoutParams(0,WRAP_CONTENT,1f))
+    }
     fun button(label: String, primary: Boolean = true, action: () -> Unit) = MaterialButton(c).apply {
         text = label; isAllCaps = false; minimumHeight = dp(48); cornerRadius = dp(22)
         if (!primary) {
@@ -410,7 +425,7 @@ private class SettingsUi(private val c: AppCompatActivity) {
         setOnClickListener { action() }
     }
     fun toggle(label: String, value: Boolean, change: (Boolean) -> Unit) = MaterialSwitch(c).apply {
-        text = label; textSize = 16f; isChecked = value; minimumHeight = dp(56)
+        text = label; textSize = 15f; isChecked = value; minimumHeight = dp(54)
         setTextColor(m3("colorOnSurface"))
         setOnCheckedChangeListener { _, enabled -> change(enabled) }
     }

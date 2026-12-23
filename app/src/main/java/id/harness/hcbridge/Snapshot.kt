@@ -9,6 +9,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.time.LocalDate
 
 /**
  * Consumer presentation snapshot. Only the requested visible metrics are read; bridge-only and
@@ -22,7 +23,8 @@ data class Snapshot(
     val hasCreds:Boolean=false,
     val status:JSONObject?=null,
     val metricReadings:Map<String,ConsumerMetrics.Reading> = emptyMap(),
-    val at:Long=0L
+    val at:Long=0L,
+    val date:LocalDate=LocalDate.now()
 ){
     val fails:Int get()=status?.optInt("fails",0)?:0
     companion object{
@@ -36,7 +38,7 @@ data class Snapshot(
         fun invalidate(){invalidation=System.nanoTime();cache=null}
 
         /** Each tile uses its own permission and nullable value, not a false zero or another type's authorization. */
-        suspend fun load(ctx:Context, keys:List<String> = ConsumerMetrics.keys):Snapshot=withContext(Dispatchers.IO){
+        suspend fun load(ctx:Context, keys:List<String> = ConsumerMetrics.keys,date:LocalDate=LocalDate.now()):Snapshot=withContext(Dispatchers.IO){
             val start=System.currentTimeMillis()
             val generation=invalidation
             val mtime=SyncStatus.lastModified(ctx)
@@ -46,7 +48,7 @@ data class Snapshot(
                 try{it.permissionController.getGrantedPermissions()}catch(e:CancellationException){throw e}catch(_:Exception){emptySet()}
             }.orEmpty()
             val state=SyncStatus.read(ctx)?:prefsStatus(ctx)
-            val prior=cache?.takeIf{it.mtime==mtime&&start-it.time<TTL}
+            val prior=cache?.takeIf{it.mtime==mtime&&start-it.time<TTL&&it.snapshot.date==date}
             val sameAccess=prior?.let{it.snapshot.hcOk==hcOk&&it.granted==granted}==true
             val readings=linkedMapOf<String,ConsumerMetrics.Reading>()
             if(sameAccess)readings.putAll(prior!!.snapshot.metricReadings)
@@ -54,14 +56,14 @@ data class Snapshot(
                 val requested=keys.filter{it in ConsumerMetrics.keys}.distinct().filterNot{it in readings}
                 coroutineScope{
                     for(batch in requested.chunked(3)){
-                        val jobs=batch.map{key->key to async{ConsumerMetrics.query(client,key,overview=true)}}
+                        val jobs=batch.map{key->key to async{ConsumerMetrics.query(client,key,date,overview=date==LocalDate.now())}}
                         for((key,job) in jobs)readings[key]=job.await()
                     }
                 }
             }else readings.clear()
             val snap=Snapshot(hcOk=hcOk,missingPerms=HcPermissions.missing(granted).size,
                 coreMissing=HcPermissions.missing(granted,HcPermissions.core).size,hasCreds=Prefs.hasCreds(ctx),
-                status=state,metricReadings=readings,at=start)
+                status=state,metricReadings=readings,at=start,date=date)
             // A background sync may invalidate us while queries are in flight. Never put stale results back.
             if(generation==invalidation&&mtime==SyncStatus.lastModified(ctx)){
                 cache=Cached(snap,if(sameAccess)prior!!.time else start,mtime,granted)

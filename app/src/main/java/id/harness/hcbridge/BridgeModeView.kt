@@ -30,7 +30,7 @@ class BridgeModeView(context: Context, private val callbacks: Callbacks) : Scrol
     private val t = AppLanguage::t
     private val page = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
-        setPadding(context.dp(20), context.dp(16), context.dp(20), context.dp(24))
+        setPadding(context.dp(12), context.dp(8), context.dp(12), context.dp(20))
     }
     private fun textView(value: String, size: Float, bold: Boolean = false) = TextView(context).apply {
         text = value; textSize = size
@@ -39,7 +39,7 @@ class BridgeModeView(context: Context, private val callbacks: Callbacks) : Scrol
     private fun card(role: String): Pair<MaterialCardView, LinearLayout> {
         val contents = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(context.dp(20), context.dp(20), context.dp(20), context.dp(20))
+            setPadding(context.dp(14), context.dp(12), context.dp(14), context.dp(12))
         }
         val card = MaterialCardView(context).apply {
             radius = context.dp(24).toFloat(); cardElevation = 0f; strokeWidth = 0
@@ -68,13 +68,28 @@ class BridgeModeView(context: Context, private val callbacks: Callbacks) : Scrol
     private var renderedSignature:List<Any?>?=null
     private var hero: MaterialCardView
     init {
-        isFillViewport = true
+        isFillViewport = true;isVerticalScrollBarEnabled=false
         addView(page)
         val pair = card("colorPrimaryContainer")
         hero = pair.first
         pair.second.apply {
-            addView(connection)
-            addView(state, LinearLayout.LayoutParams(-1, -2).apply { topMargin = context.dp(20) })
+            val endpoints=LinearLayout(context).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL}
+            fun endpoint(label:String,key:String,bg:Int):View=LinearLayout(context).apply{
+                orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER
+                val glyph=MetricGlyph(context,key,android.graphics.Color.WHITE).apply{
+                    background=android.graphics.drawable.GradientDrawable().apply{
+                        cornerRadius=context.dp(13).toFloat();setColor(bg)
+                    }
+                    setPadding(context.dp(8),context.dp(8),context.dp(8),context.dp(8))
+                }
+                addView(glyph,LinearLayout.LayoutParams(context.dp(42),context.dp(42)))
+                addView(textView(label,12f,true).apply{gravity=Gravity.CENTER},LinearLayout.LayoutParams(-1,-2).apply{topMargin=context.dp(5)})
+            }
+            endpoints.addView(endpoint(t("小米云","Xiaomi Cloud"),"cloud",0xFFBE5B2F.toInt()),LinearLayout.LayoutParams(0,-2,1f))
+            endpoints.addView(textView("→",24f,true).apply{gravity=Gravity.CENTER},LinearLayout.LayoutParams(context.dp(36),-2))
+            endpoints.addView(endpoint("Health Connect","heart_rate",0xFF286D77.toInt()),LinearLayout.LayoutParams(0,-2,1f))
+            addView(endpoints)
+            addView(state, LinearLayout.LayoutParams(-1, -2).apply { topMargin = context.dp(16) })
             addView(last, LinearLayout.LayoutParams(-1, -2).apply { topMargin = context.dp(8) })
         }
         syncButton=button(t("立即同步", "Sync now"), callbacks.onSync).apply { isEnabled=false }
@@ -87,8 +102,11 @@ class BridgeModeView(context: Context, private val callbacks: Callbacks) : Scrol
             addView(interval)
         }
         auto.setOnCheckedChangeListener { _, checked -> if (!rendering) callbacks.onAutoSync(checked) }
-        page.addView(button(t("历史导入", "History import"), callbacks.onHistory))
-        page.addView(button(t("设置", "Settings"), callbacks.onSettings))
+        val history=MaterialButton(context,null,com.google.android.material.R.attr.materialButtonOutlinedStyle).apply{
+            text=t("历史导入  ›","History import  ›");isAllCaps=false;minimumHeight=context.dp(48)
+            setOnClickListener{callbacks.onHistory()}
+        }
+        page.addView(history,LinearLayout.LayoutParams(-1,-2))
         page.addView(MaterialButton(context, null, android.R.attr.borderlessButtonStyle).apply {
             text = t("切换到完整模式", "Switch to full mode")
             isAllCaps = false
@@ -134,6 +152,9 @@ class BridgeModeView(context: Context, private val callbacks: Callbacks) : Scrol
             else -> t("最近状态：", "Last status: ") + DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(stamp * 1000))
         }
         syncButton.isEnabled=!busy
+        syncButton.setOnClickListener{
+            when{!snapshot.hasCreds||code=="auth-failed"->callbacks.onLogin();!snapshot.hcOk||snapshot.coreMissing>0->callbacks.onPermissions();else->callbacks.onSync()}
+        }
         syncButton.text=when{
             busy->t("正在同步…","Syncing…")
             !snapshot.hasCreds || code=="auth-failed"->t("连接小米账号","Connect Xiaomi")
@@ -144,8 +165,7 @@ class BridgeModeView(context: Context, private val callbacks: Callbacks) : Scrol
         fun issue(label: String, action: () -> Unit) {
             issueBox.addView(button(label, action), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = context.dp(8) })
         }
-        if (!snapshot.hasCreds || code == "auth-failed") issue(t("登录小米账号", "Sign in to Xiaomi"), callbacks.onLogin)
-        if (!snapshot.hcOk || snapshot.missingPerms > 0) issue(t("管理 Health Connect 权限", "Manage Health Connect access"), callbacks.onPermissions)
+        if (snapshot.hasCreds&&snapshot.hcOk&&snapshot.coreMissing==0&&snapshot.missingPerms>0) issue(t("管理 Health Connect 权限", "Manage Health Connect access"), callbacks.onPermissions)
         if (code == "net-wait" || snapshot.fails > 0 || code.startsWith("error"))
             issue(t("重试同步", "Retry sync"), callbacks.onSync)
         if (Prefs.upstreamStale(context).isNotEmpty()) issue(t("等待小米运动健康更新 · 打开应用", "Waiting for Mi Fitness · Open app"), callbacks.onOpenMiFitness)

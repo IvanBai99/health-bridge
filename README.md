@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="docs/media/health-bridge-icon.svg" width="92" alt="Health Bridge app icon">
+
 # Health Bridge
 
 **Your Xiaomi health data, connected to Android.**
@@ -34,6 +36,10 @@ Both modes share the same sync engine. Switching modes or hiding a metric does *
 *Design concepts use fictional sample values; actual Android screens and available data may differ.*
 
 </details>
+
+## Interface update (v0.9.7)
+
+Equal-sized overview cards, a compact date selector and sync status, a concise data list, and structured metric summaries. Sleep displays the recorded stage strip when available; missing stages are not inferred. The raw sample list is intentionally omitted from the normal interface. The new adaptive icon supports themed Android launchers.
 
 ## Features
 
@@ -101,7 +107,7 @@ bash ./gradlew :app:testDebugUnitTest :app:assembleRelease :app:assembleDebugAnd
 
 The local release build is unsigned until signed with your own key. Keep all keystores, credentials and diagnostic logs out of Git. [Automated build and signing](RELEASE.md) describes the GitHub Actions workflow and release verification.
 
-**Verification scope:** v0.9.6's local JVM tests, release lint, APK build, and Android instrumented-test APK compilation passed. That is not the same as running the instrumented tests on a phone. Regional account sign-in, device-specific Health Connect behavior, and the new interface still require device testing.
+**Verification scope:** v0.9.7's 172 local JVM tests, release lint, APK build, and Android instrumented-test APK compilation passed. That is not the same as running the instrumented tests on a phone. Regional account sign-in, device-specific Health Connect behavior, and the new interface still require device testing. See [UI acceptance checklist](docs/UI-acceptance.md) for the visual verification gate.
 
 ## Acknowledgment and license
 

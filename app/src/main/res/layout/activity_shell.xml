@@ -23,5 +23,9 @@
         android:id="@+id/nav"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:minHeight="64dp"
+        android:background="?attr/colorSurface"
+        app:itemIconSize="22dp"
+        app:labelVisibilityMode="labeled"
         app:menu="@menu/nav_main" />
 </LinearLayout>

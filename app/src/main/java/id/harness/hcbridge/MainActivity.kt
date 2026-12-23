@@ -16,6 +16,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.navigation.NavigationBarView
 import id.harness.hcbridge.logic.FiveTapGate
 import kotlinx.coroutines.*
+import java.time.LocalDate
 
 /** Consumer UI shell. UI preferences never change the scope or provenance of Health Connect sync. */
 class MainActivity : AppCompatActivity() {
@@ -32,6 +33,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var syncScroll:ScrollView
     private lateinit var setup:InitialSetupView
     private var showSetup=false
+    private var browseDate=LocalDate.now()
     private var current=R.id.nav_overview
     private var showSync=false
     private var snap:Snapshot?=null
@@ -62,8 +64,10 @@ class MainActivity : AppCompatActivity() {
         applySystemBarAppearance()
         setContentView(R.layout.activity_shell)
         container=findViewById(R.id.container);nav=findViewById(R.id.nav);top=findViewById(R.id.topBar)
+        browseDate=b?.getString("browse_date")?.let{runCatching{LocalDate.parse(it)}.getOrNull()}?:LocalDate.now()
         fun dashboard(page:PresentationPrefs.Page)=ConsumerDashboard(this,page,
-            onMetric={key->startActivity(Intent(this,MetricDetailActivity::class.java).putExtra("metric",key))},
+            initialDate=browseDate,onDate={day->browseDate=day;overview.setDate(day);data.setDate(day);reload()},
+            onMetric={key->startActivity(Intent(this,MetricDetailActivity::class.java).putExtra("metric",key).putExtra("date",browseDate.toString()))},
             onEdit={MetricEditor.show(this,page){overview.refreshVisibility();data.refreshVisibility();reload()}},
             onSync={requestSync()},onSyncDetail={openSync()},
             onLogin={openLogin()},onPermissions={openPermissions()},onMiFitness={openMiFitness()})
@@ -123,7 +127,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onSaveInstanceState(outState:Bundle){
-        outState.putInt("selected_page",current);super.onSaveInstanceState(outState)
+        outState.putInt("selected_page",current);outState.putString("browse_date",browseDate.toString());super.onSaveInstanceState(outState)
     }
 
     private fun simple()=PresentationPrefs.mode(this)==PresentationPrefs.Mode.SIMPLE
@@ -149,7 +153,7 @@ class MainActivity : AppCompatActivity() {
             if(simple()){
                 top.menu.add(0,1,0,t("设置","Settings")).setIcon(R.drawable.ic_settings).setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
             }else{
-                top.menu.add(0,2,0,t("编辑指标","Edit metrics")).setIcon(R.drawable.ic_edit_metrics).setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+                top.menu.add(0,2,0,t("编辑指标","Edit metrics")).setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
                 top.menu.add(0,3,1,t("同步详情","Sync details")).setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
             }
         }
@@ -198,7 +202,7 @@ class MainActivity : AppCompatActivity() {
                     current==R.id.nav_data -> PresentationPrefs.visible(this@MainActivity,PresentationPrefs.Page.DATA)
                     else -> PresentationPrefs.visible(this@MainActivity,PresentationPrefs.Page.OVERVIEW)
                 }
-                val s=Snapshot.load(this@MainActivity,keys)
+                val s=Snapshot.load(this@MainActivity,keys,browseDate)
                 snap=s
                 // Upgrading an existing connected install never reopens onboarding.
                 val prefs=getSharedPreferences("setup_flow",MODE_PRIVATE)

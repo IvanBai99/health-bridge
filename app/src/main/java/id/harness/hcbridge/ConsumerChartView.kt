@@ -7,6 +7,10 @@ import android.view.MotionEvent
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.log10
+import kotlin.math.pow
 
 /** Real-time-coordinate chart: gaps remain gaps, discrete measurements stay discrete. */
 class ConsumerChartView(context:Context): View(context) {
@@ -39,23 +43,32 @@ class ConsumerChartView(context:Context): View(context) {
         }
         val lo=if(bar)0.0 else samples.minOf{it.second}
         val hi=samples.maxOf{it.second}.coerceAtLeast(lo+1)
-        val min=if(bar)lo else lo-(hi-lo)*.1
-        val max=hi+(hi-lo)*.1
+        // Readable grid values with consistent spacing. The axes do not change sample data.
+        val rawStep=((hi-lo)/3).coerceAtLeast(0.01)
+        val base=10.0.pow(floor(log10(rawStep)))
+        val scale=rawStep/base
+        val step=base*when{scale<=1->1.0;scale<=2->2.0;scale<=2.5->2.5;scale<=5->5.0;else->10.0}
+        val min=if(bar)0.0 else floor(lo/step)*step
+        val max=maxOf(ceil(hi/step)*step,min+step)
+        val gridCount=((max-min)/step).toInt().coerceIn(1,6)
         fun y(v:Double)=bottom-((v-min)/(max-min)).toFloat()*(bottom-top)
         p.textAlign=Paint.Align.RIGHT
-        for(i in 0..3){
-            val v=min+(max-min)*i/3
+        for(i in 0..gridCount){
+            val v=min+(max-min)*i/gridCount
             val y=y(v)
             p.color=(fg and 0x00ffffff) or 0x28000000;p.strokeWidth=density
             canvas.drawLine(left,y,right,y,p)
             p.color=fg
-            canvas.drawText(if(max<20) "%.1f".format(v) else "%.0f".format(v),left-4*density,y+4*density,p)
+            canvas.drawText(if(step<1) "%.1f".format(v) else "%.0f".format(v),left-4*density,y+4*density,p)
         }
         val fmt=DateTimeFormatter.ofPattern(if(days==1) "HH:mm" else "MM-dd")
         p.textAlign=Paint.Align.CENTER;p.color=fg
-        for(i in 0..3){
-            val t=from+(end-from)*i/3
-            canvas.drawText(fmt.format(Instant.ofEpochSecond(t).atZone(ZoneId.systemDefault())),x(t),height-9*density,p)
+        val ticks=if(days==1)4 else 3
+        for(i in 0..ticks){
+            val t=from+(end-from)*i/ticks
+            val label=if(days==1&&i==ticks&&end-from==86400L)"24:00" else fmt.format(Instant.ofEpochSecond(t).atZone(ZoneId.systemDefault()))
+            p.textAlign=if(i==0)Paint.Align.LEFT else if(i==ticks)Paint.Align.RIGHT else Paint.Align.CENTER
+            canvas.drawText(label,x(t),height-9*density,p)
         }
         p.color=accent;p.strokeWidth=2*density
         val shown=samples.filter{it.first in from..end}

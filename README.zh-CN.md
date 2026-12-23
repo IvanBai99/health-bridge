@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="docs/media/health-bridge-icon.svg" width="92" alt="Health Bridge 应用图标">
+
 # Health Bridge
 
 **让小米健康数据接入 Android Health Connect。**
@@ -34,6 +36,10 @@ Health Bridge 是一个非官方、开源的 Android 应用，将**小米健康�
 *以上为 UI 设计概念，使用虚构示例数据，实际页面及可用记录可能不同。*
 
 </details>
+
+## 界面改进（v0.9.7）
+
+总览使用等尺寸卡片、紧凑日期与同步状态，数据页采用简洁列表，详情页采用独立数值和统计卡片。睡眠色带依据真实分期绘制，未记录的阶段不推测。正常界面不再展示逐条采样明细。新图标支持 Android 自适应及主题图标。
 
 ## 主要功能
 
@@ -101,7 +107,7 @@ bash ./gradlew :app:testDebugUnitTest :app:assembleRelease :app:assembleDebugAnd
 
 本地 Release 构建默认未签名，正式发布使用自己的安全签名密钥。不要提交密钥、账号信息、诊断日志或本机配置。[自动化构建与签名](RELEASE.md) 介绍 GitHub Actions 工作流和发布验证流程。
 
-**验证范围：** v0.9.6 本地 JVM 单测、Release lint、APK 构建及 Android 仪器测试 APK 编译通过。这不等于仪器测试已在手机运行。具体账号地区登录、设备的 Health Connect 同步行为及新版真实界面仍需真机验证。
+**验证范围：** v0.9.7 本地 172 项 JVM 单测、Release lint、APK 构建及 Android 仪器测试 APK 编译通过。这不等于仪器测试已在手机运行。具体账号地区登录、设备的 Health Connect 同步行为及新版真实界面仍需真机验证。见 [界面验收清单](docs/UI-acceptance.md)。
 
 ## 致谢与许可证
 
