@@ -34,7 +34,7 @@ jobs:
           packages: 'platform-tools platforms;android-36 build-tools;35.0.0'
           log-accepted-android-sdk-licenses: 'false'
       - name: Build and run JVM tests
-        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleRelease :app:assembleDebugAndroidTest
+        run: bash ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleRelease :app:assembleDebugAndroidTest
       - name: Prepare unsigned APK
         shell: bash
         run: |
