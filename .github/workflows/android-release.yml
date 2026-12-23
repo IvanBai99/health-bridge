@@ -5,6 +5,15 @@ on:
     branches: [main]
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Publish a signed beta from main after tests pass'
+        type: boolean
+        default: false
+      release_tag:
+        description: 'Version tag, such as v0.9.4 (required when publishing)'
+        type: string
+        required: false
 
 # The build job never receives signing credentials or a write-capable token.
 permissions:
@@ -59,7 +68,7 @@ jobs:
 
   release:
     # Never execute signing on a pull request or on an ordinary branch push.
-    if: github.repository == 'IvanBai99/health-bridge' && startsWith(github.ref, 'refs/tags/v')
+    if: github.repository == 'IvanBai99/health-bridge' && (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_release == true))
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -105,7 +114,7 @@ jobs:
         env:
           KEYSTORE_B64: ${{ secrets.HEALTH_BRIDGE_KEYSTORE_B64 }}
           KEYSTORE_PASSWORD: ${{ secrets.HEALTH_BRIDGE_KEYSTORE_PASSWORD }}
-          EXPECTED_TAG: ${{ github.ref_name }}
+          EXPECTED_TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.release_tag }}
         run: |
           set -euo pipefail
           [[ "$EXPECTED_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Expected vMAJOR.MINOR.PATCH tag"; exit 1; }
@@ -130,7 +139,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          EXPECTED_TAG: ${{ github.ref_name }}
+          EXPECTED_TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.release_tag }}
         run: |
           set -euo pipefail
           version="${EXPECTED_TAG#v}"
@@ -138,6 +147,10 @@ jobs:
           if gh release view "$EXPECTED_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Release already exists. Refusing to replace existing assets." >&2
             exit 1
+          fi
+          if [[ "$GITHUB_REF_TYPE" != tag ]]; then
+            # Atomically create the exact tag after build/signature checks. Never overwrite.
+            gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$EXPECTED_TAG" -f sha="$GITHUB_SHA" --silent
           fi
           gh release create "$EXPECTED_TAG" "$apk" "$apk.sha256" \
             --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease \
