@@ -16,6 +16,9 @@ import androidx.health.connect.client.records.SleepSessionRecord
 import androidx.health.connect.client.records.metadata.Device
 import androidx.health.connect.client.records.metadata.Metadata
 import id.harness.hcbridge.logic.SleepMerge
+import id.harness.hcbridge.logic.HeartRateBuckets
+import id.harness.hcbridge.logic.ActivityOriginPolicy
+import id.harness.hcbridge.logic.syncCatching
 import id.harness.hcbridge.logic.SleepStages
 import java.time.Instant
 import java.time.ZoneId
@@ -48,36 +51,61 @@ object HcWriter {
         val rewriteStages: Int = 0
     )
 
+    private fun knownXiaomiOrigin(pkg: String): Boolean = pkg in setOf(
+        "com.mi.health", "id.harness.hcbridge", "id.harness.hcbridge.local"
+    )
+
+    private suspend fun requireHistoryForOrigins(client: HealthConnectClient, start: Long, ownPackage: String?) {
+        if (ownPackage != null && start < System.currentTimeMillis() / 1000 - 30L * 86400 &&
+            id.harness.hcbridge.logic.HcPermissions.HISTORY !in client.permissionController.getGrantedPermissions())
+            throw SecurityException("history permission required for safe source read")
+    }
+
+    private suspend fun heartRateRecords(
+        client: HealthConnectClient, samples: List<Pair<Long, Long>>, zone: ZoneId, ownPackage: String?
+    ): List<HeartRateRecord> {
+        if (samples.isEmpty()) return emptyList()
+        requireHistoryForOrigins(client, samples.minOf { it.first }, ownPackage)
+        val buckets = samples.groupBy { HeartRateBuckets.bucket(it.first) }
+        val cap = 50000
+        val existing = if (ownPackage == null) emptyList() else HcQuery.readAll<HeartRateRecord>(
+            client, Instant.ofEpochSecond(buckets.keys.minOrNull()!!),
+            Instant.ofEpochSecond(buckets.keys.maxOrNull()!! + BUCKET), cap
+        ).also { check(it.size < cap) { "heart rate source read incomplete" } }
+        val own = existing.filter { ownPackage != null && it.metadata.dataOrigin.packageName == ownPackage }
+        val foreignTimes = existing.filter { it.metadata.dataOrigin.packageName != ownPackage && knownXiaomiOrigin(it.metadata.dataOrigin.packageName) }
+            .flatMap { it.samples }.map { it.time.epochSecond }.toSet()
+        val version = ActivityOriginPolicy.nextVersion(own.maxOfOrNull { it.metadata.clientRecordVersion } ?: 0L)
+        return buckets.mapNotNull { (bucket, list) ->
+            val start = Instant.ofEpochSecond(bucket)
+            val id = "hc-cloud-hr-$bucket"
+            val prior = own.filter { HeartRateBuckets.bucket(it.startTime.epochSecond) == bucket || it.samples.any { s -> HeartRateBuckets.bucket(s.time.epochSecond) == bucket } }
+            // Never rewrite an old own record with no recognized stable ID, or duplicate its interval.
+            if (prior.any { it.metadata.clientRecordId != id }) return@mapNotNull null
+            val earlier = prior.flatMap { it.samples }.map { it.time.epochSecond to it.beatsPerMinute }
+            val priorTimes = earlier.map { it.first }.toSet()
+            val fresh = list.filter { it.first !in foreignTimes || it.first in priorTimes }
+            val combined = HeartRateBuckets.merge(earlier, fresh)
+            if (combined.isEmpty() || (prior.size == 1 && combined == HeartRateBuckets.merge(earlier, emptyList()))) return@mapNotNull null
+            val end = Instant.ofEpochSecond(minOf(bucket + BUCKET, maxOf(combined.last().first + 60, bucket + 60)))
+            HeartRateRecord(
+                startTime = start, startZoneOffset = zone.rules.getOffset(start),
+                endTime = end, endZoneOffset = zone.rules.getOffset(end),
+                samples = combined.map { HeartRateRecord.Sample(Instant.ofEpochSecond(it.first), it.second) },
+                metadata = Metadata.autoRecorded(device, id, version)
+            )
+        }
+    }
+
     suspend fun insertHeartRate(
         client: HealthConnectClient,
         samples: List<Pair<Long, Long>>,
-        zone: ZoneId = ZoneId.systemDefault()
-    ): Pair<Int, Int> { // (samples, records)
-        if (samples.isEmpty()) return 0 to 0
-        val buckets = LinkedHashMap<Long, MutableList<Pair<Long, Long>>>()
-        for (s in samples) {
-            val b = s.first / BUCKET * BUCKET
-            buckets.getOrPut(b) { ArrayList() }.add(s)
-        }
-        val records = buckets.map { (bucket, list) ->
-            val start = Instant.ofEpochSecond(bucket)
-            val end = Instant.ofEpochSecond(maxOf(list.last().first + 60, bucket + 60))
-            HeartRateRecord(
-                startTime = start,
-                startZoneOffset = zone.rules.getOffset(start),
-                endTime = end,
-                endZoneOffset = zone.rules.getOffset(end),
-                samples = list.map {
-                    HeartRateRecord.Sample(
-                        time = Instant.ofEpochSecond(it.first),
-                        beatsPerMinute = it.second
-                    )
-                },
-                metadata = Metadata.autoRecordedWithId("hc-cloud-hr-$bucket", device)
-            )
-        }
-        client.insertRecords(records)
-        return samples.size to records.size
+        zone: ZoneId = ZoneId.systemDefault(),
+        ownPackage: String? = null
+    ): Pair<Int, Int> {
+        val records = heartRateRecords(client, samples, zone, ownPackage)
+        for (chunk in records.chunked(400)) client.insertRecords(chunk)
+        return records.sumOf { it.samples.size } to records.size
     }
 
     /**
@@ -88,7 +116,7 @@ object HcWriter {
      * `hc-cloud-sleep-<bedtime>` 的 id 会变，同一晚还会堆出更多条。
      *
      * 现在的顺序：读回已有记录 → [SleepMerge] 算合并计划 → 先删（own 的旧/重复记录）再写。
-     * 读不回来（HC 权限被回收等）时退回按 clientRecordId 幂等的旧写法，不挡同步。
+     * 来源读取失败时停止本类型写入，避免误把已有来源当成空记录。
      *
      * @param ownPackage 本应用包名（`applicationContext.packageName`），用来区分「谁写的」。
      */
@@ -100,9 +128,10 @@ object HcWriter {
     ): SleepResult {
         if (sessions.isEmpty()) return SleepResult(0, 0)
         val incoming = sessions
-        val existing = runCatching {
-            readSleep(client, incoming.minOf { it.start } - 86400, incoming.maxOf { it.end } + 86400)
-        }.getOrNull() ?: return SleepResult(insertSleepRecords(client, incoming, zone), 0)
+        val from = incoming.minOf { it.start } - 86400
+        requireHistoryForOrigins(client, from, ownPackage)
+        // A failed source read is not evidence of absence; avoid duplicate cross-source writes.
+        val existing = readSleep(client, from, incoming.maxOf { it.end } + 86400)
         val plan = SleepMerge.plan(existing, incoming, ownPackage)
         val deleted = deleteSleep(client, plan.deleteRecordIds)
         val inserted = insertSleepRecords(client, plan.insert, zone)
@@ -286,6 +315,7 @@ object HcWriter {
         to: Long
     ): List<SleepMerge.Session> = HcQuery
         .readAll<SleepSessionRecord>(client, Instant.ofEpochSecond(from), Instant.ofEpochSecond(to), cap = 20000)
+        .also { check(it.size < 20000) { "sleep source read incomplete" } }
         .map {
             SleepMerge.Session(
                 start = it.startTime.epochSecond,
@@ -321,7 +351,7 @@ object HcWriter {
                 endTime = e,
                 endZoneOffset = zone.rules.getOffset(e),
                 energy = androidx.health.connect.client.units.Energy.kilocalories(kcal),
-                metadata = Metadata.autoRecordedWithId("hc-cloud-active-kcal-$h", device)
+                metadata = Metadata.autoRecorded(device, "hc-cloud-active-kcal-$h", 1L)
             )
         }
         for (chunk in recs.chunked(400)) {
@@ -413,7 +443,7 @@ object HcWriter {
                     time = i,
                     zoneOffset = zone.rules.getOffset(i),
                     weight = androidx.health.connect.client.units.Mass.kilograms(kg),
-                    metadata = Metadata.autoRecordedWithId("hc-cloud-weight-$t", device)
+                    metadata = Metadata.autoRecorded(device, "hc-cloud-weight-$t", 1L)
                 )
             }
         for (chunk in recs.chunked(200)) { client.insertRecords(chunk) }
@@ -442,7 +472,7 @@ object HcWriter {
                     time = i,
                     zoneOffset = zone.rules.getOffset(i),
                     percentage = androidx.health.connect.client.units.Percentage(pct),
-                    metadata = Metadata.autoRecordedWithId("hc-cloud-body-fat-$t", device)
+                    metadata = Metadata.autoRecorded(device, "hc-cloud-body-fat-$t", 1L)
                 )
             }
         for (chunk in recs.chunked(200)) client.insertRecords(chunk)
@@ -477,31 +507,31 @@ object HcWriter {
         val lo = Instant.ofEpochSecond(items.minOf { it.t } - 3600)
         val hi = Instant.ofEpochSecond(minOf(System.currentTimeMillis() / 1000 + 3600, items.maxOf { it.t } + 3600))
 
-        val hasBasal = runCatching {
+        val hasBasal = if (items.none { it.basalKcalPerDay != null }) emptySet<Long>() else syncCatching {
             HcQuery.readAll<BasalMetabolicRateRecord>(client, lo, hi, cap = 5000)
                 .map { it.time.epochSecond }.toSet()
-        }.getOrDefault(emptySet())
-        val hasBone = runCatching {
+        }.getOrNull()
+        val hasBone = if (items.none { it.boneKg != null }) emptySet<Long>() else syncCatching {
             HcQuery.readAll<BoneMassRecord>(client, lo, hi, cap = 5000).map { it.time.epochSecond }.toSet()
-        }.getOrDefault(emptySet())
-        val hasLean = runCatching {
+        }.getOrNull()
+        val hasLean = if (items.none { it.leanKg != null }) emptySet<Long>() else syncCatching {
             HcQuery.readAll<LeanBodyMassRecord>(client, lo, hi, cap = 5000).map { it.time.epochSecond }.toSet()
-        }.getOrDefault(emptySet())
-        val hasWater = runCatching {
+        }.getOrNull()
+        val hasWater = if (items.none { it.waterKg != null }) emptySet<Long>() else syncCatching {
             HcQuery.readAll<BodyWaterMassRecord>(client, lo, hi, cap = 5000).map { it.time.epochSecond }.toSet()
-        }.getOrDefault(emptySet())
-        val hasHeight = runCatching {
+        }.getOrNull()
+        val hasHeight = if (items.none { it.heightM != null }) emptySet<Long>() else syncCatching {
             HcQuery.readAll<HeightRecord>(client, lo, hi, cap = 5000).map { it.time.epochSecond }.toSet()
-        }.getOrDefault(emptySet())
+        }.getOrNull()
 
-        fun fresh(t: Long, set: Set<Long>) = set.none { kotlin.math.abs(it - t) <= 60 }
+        fun fresh(t: Long, set: Set<Long>?) = set?.none { kotlin.math.abs(it - t) <= 60 } == true
 
         val basal = items.filter { it.basalKcalPerDay != null && fresh(it.t, hasBasal) }.map {
             BasalMetabolicRateRecord(
                 time = Instant.ofEpochSecond(it.t),
                 zoneOffset = zone.rules.getOffset(Instant.ofEpochSecond(it.t)),
                 basalMetabolicRate = Power.kilocaloriesPerDay(it.basalKcalPerDay!!),
-                metadata = Metadata.autoRecordedWithId("hc-cloud-bmr-${it.t}", scale)
+                metadata = Metadata.autoRecorded(scale, "hc-cloud-bmr-${it.t}", 1L)
             )
         }
         val bone = items.filter { it.boneKg != null && fresh(it.t, hasBone) }.map {
@@ -509,7 +539,7 @@ object HcWriter {
                 time = Instant.ofEpochSecond(it.t),
                 zoneOffset = zone.rules.getOffset(Instant.ofEpochSecond(it.t)),
                 mass = Mass.kilograms(it.boneKg!!),
-                metadata = Metadata.autoRecordedWithId("hc-cloud-bone-${it.t}", scale)
+                metadata = Metadata.autoRecorded(scale, "hc-cloud-bone-${it.t}", 1L)
             )
         }
         val lean = items.filter { it.leanKg != null && fresh(it.t, hasLean) }.map {
@@ -517,7 +547,7 @@ object HcWriter {
                 time = Instant.ofEpochSecond(it.t),
                 zoneOffset = zone.rules.getOffset(Instant.ofEpochSecond(it.t)),
                 mass = Mass.kilograms(it.leanKg!!),
-                metadata = Metadata.autoRecordedWithId("hc-cloud-lean-${it.t}", scale)
+                metadata = Metadata.autoRecorded(scale, "hc-cloud-lean-${it.t}", 1L)
             )
         }
         val water = items.filter { it.waterKg != null && fresh(it.t, hasWater) }.map {
@@ -525,7 +555,7 @@ object HcWriter {
                 time = Instant.ofEpochSecond(it.t),
                 zoneOffset = zone.rules.getOffset(Instant.ofEpochSecond(it.t)),
                 mass = Mass.kilograms(it.waterKg!!),
-                metadata = Metadata.autoRecordedWithId("hc-cloud-water-${it.t}", scale)
+                metadata = Metadata.autoRecorded(scale, "hc-cloud-water-${it.t}", 1L)
             )
         }
         val heights = items.filter { it.heightM != null && fresh(it.t, hasHeight) }.map {
@@ -533,15 +563,21 @@ object HcWriter {
                 time = Instant.ofEpochSecond(it.t),
                 zoneOffset = zone.rules.getOffset(Instant.ofEpochSecond(it.t)),
                 height = Length.meters(it.heightM!!),
-                metadata = Metadata.autoRecordedWithId("hc-cloud-height-${it.t}", scale)
+                metadata = Metadata.autoRecorded(scale, "hc-cloud-height-${it.t}", 1L)
             )
         }
+        val unreadable = setOfNotNull(
+            "basal".takeIf { hasBasal == null }, "bone".takeIf { hasBone == null },
+            "lean".takeIf { hasLean == null }, "water".takeIf { hasWater == null },
+            "height".takeIf { hasHeight == null }
+        )
         for ((name, recs) in listOf(
             "basal" to basal, "bone" to bone, "lean" to lean, "water" to water, "height" to heights
         )) {
+            if (name in unreadable) { out[name] = -1; continue }
             if (recs.isEmpty()) { out[name] = 0; continue }
             for (chunk in recs.chunked(200)) {
-                runCatching { client.insertRecords(chunk) }
+                syncCatching { client.insertRecords(chunk) }
                     .onFailure { out[name] = -1 }
             }
             out[name] = if (out[name] == -1) -1 else recs.size
@@ -558,10 +594,10 @@ object HcWriter {
         if (samples.isEmpty()) return 0
         val lo = Instant.ofEpochSecond(samples.minOf { it.first } - 3600)
         val hi = Instant.ofEpochSecond(samples.maxOf { it.first } + 3600)
-        val existing = runCatching {
+        val existing = syncCatching {
             HcQuery.readAll<RespiratoryRateRecord>(client, lo, hi, cap = 5000)
                 .map { it.time.epochSecond }.toSet()
-        }.getOrDefault(emptySet())
+        }.getOrThrow()
         val recs = samples.distinctBy { it.first }
             .filter { (t, r) -> r in 4.0..40.0 && existing.none { kotlin.math.abs(it - t) <= 60 } }
             .map { (t, r) ->
@@ -570,7 +606,7 @@ object HcWriter {
                     time = i,
                     zoneOffset = zone.rules.getOffset(i),
                     rate = r,
-                    metadata = Metadata.autoRecordedWithId("hc-cloud-rr-$t", device)
+                    metadata = Metadata.autoRecorded(device, "hc-cloud-rr-$t", 1L)
                 )
             }
         for (chunk in recs.chunked(200)) client.insertRecords(chunk)
@@ -586,10 +622,10 @@ object HcWriter {
         if (samples.isEmpty()) return 0
         val lo = Instant.ofEpochSecond(samples.minOf { it.first } - 3600)
         val hi = Instant.ofEpochSecond(samples.maxOf { it.first } + 3600)
-        val existing = runCatching {
+        val existing = syncCatching {
             HcQuery.readAll<HeartRateVariabilityRmssdRecord>(client, lo, hi, cap = 5000)
                 .map { it.time.epochSecond }.toSet()
-        }.getOrDefault(emptySet())
+        }.getOrThrow()
         val recs = samples.distinctBy { it.first }
             .filter { (t, v) -> v in 1.0..300.0 && existing.none { kotlin.math.abs(it - t) <= 60 } }
             .map { (t, v) ->
@@ -598,7 +634,7 @@ object HcWriter {
                     time = i,
                     zoneOffset = zone.rules.getOffset(i),
                     heartRateVariabilityMillis = v,
-                    metadata = Metadata.autoRecordedWithId("hc-cloud-hrv-$t", device)
+                    metadata = Metadata.autoRecorded(device, "hc-cloud-hrv-$t", 1L)
                 )
             }
         for (chunk in recs.chunked(200)) client.insertRecords(chunk)
@@ -609,26 +645,33 @@ object HcWriter {
     suspend fun insertSpo2(
         client: HealthConnectClient,
         samples: List<Pair<Long, Double>>,
-        zone: ZoneId = ZoneId.systemDefault()
+        zone: ZoneId = ZoneId.systemDefault(),
+        ownPackage: String? = null
     ): Int {
         if (samples.isEmpty()) return 0
-        val recs = samples.distinctBy { it.first }.map { (t, pct) ->
+        requireHistoryForOrigins(client, samples.minOf { it.first }, ownPackage)
+        val cap = 50000
+        val existing = if (ownPackage == null) emptyList() else HcQuery.readAll<androidx.health.connect.client.records.OxygenSaturationRecord>(
+            client, Instant.ofEpochSecond(samples.minOf { it.first }),
+            Instant.ofEpochSecond(samples.maxOf { it.first } + 1), cap
+        ).also { check(it.size < cap) { "spo2 source read incomplete" } }
+        val own = existing.filter { ownPackage != null && it.metadata.dataOrigin.packageName == ownPackage }.groupBy { it.time.epochSecond }
+        val foreign = existing.filter { it.metadata.dataOrigin.packageName != ownPackage && knownXiaomiOrigin(it.metadata.dataOrigin.packageName) }.map { it.time.epochSecond }.toSet()
+        val version = ActivityOriginPolicy.nextVersion(own.values.flatten().maxOfOrNull { it.metadata.clientRecordVersion } ?: 0L)
+        val recs = samples.distinctBy { it.first }.mapNotNull { (t, pct) ->
+            val id = "hc-cloud-spo2-$t"
+            val prior = own[t].orEmpty()
+            if (prior.any { it.metadata.clientRecordId != id } || (prior.isEmpty() && t in foreign)) return@mapNotNull null
+            if (prior.size == 1 && prior.first().percentage.value == pct) return@mapNotNull null
             val i = Instant.ofEpochSecond(t)
             androidx.health.connect.client.records.OxygenSaturationRecord(
-                time = i,
-                zoneOffset = zone.rules.getOffset(i),
+                time = i, zoneOffset = zone.rules.getOffset(i),
                 percentage = androidx.health.connect.client.units.Percentage(pct),
-                metadata = Metadata.autoRecordedWithId("hc-cloud-spo2-$t", device)
+                metadata = Metadata.autoRecorded(device, id, version)
             )
         }
-        // 分批（HC 单次不宜过大）
-        var n = 0
-        for (chunk in recs.chunked(400)) {
-            client.insertRecords(chunk)
-            n += chunk.size
-            kotlinx.coroutines.delay(80)
-        }
-        return n
+        for (chunk in recs.chunked(400)) client.insertRecords(chunk)
+        return recs.size
     }
 
     /** 步数（按天，整段覆盖当天）；副设备从服务端按天序列写入用。 */
@@ -651,7 +694,7 @@ object HcWriter {
                     startTime = s0, startZoneOffset = zone.rules.getOffset(s0),
                     endTime = e0, endZoneOffset = zone.rules.getOffset(e0),
                     count = count,
-                    metadata = Metadata.autoRecordedWithId("hc-cloud-steps-day-$startTs", device)
+                    metadata = Metadata.autoRecorded(device, "hc-cloud-steps-day-$startTs", 1L)
                 )
             )
             if (meters > 0) dist.add(
@@ -659,7 +702,7 @@ object HcWriter {
                     startTime = s0, startZoneOffset = zone.rules.getOffset(s0),
                     endTime = e0, endZoneOffset = zone.rules.getOffset(e0),
                     distance = androidx.health.connect.client.units.Length.meters(meters),
-                    metadata = Metadata.autoRecordedWithId("hc-cloud-dist-day-$startTs", device)
+                    metadata = Metadata.autoRecorded(device, "hc-cloud-dist-day-$startTs", 1L)
                 )
             )
         }
@@ -674,20 +717,24 @@ object HcWriter {
     suspend fun insertSteps(
         client: HealthConnectClient,
         hourly: List<Triple<Long, Long, Double>>, // (hourStart, steps, distanceM)
-        zone: ZoneId = ZoneId.systemDefault()
+        zone: ZoneId = ZoneId.systemDefault(),
+        version: Long = 1L,
+        observedThrough: Long = Long.MAX_VALUE
     ): Int {
         if (hourly.isEmpty()) return 0
         val stepRecs = ArrayList<androidx.health.connect.client.records.StepsRecord>()
         val distRecs = ArrayList<androidx.health.connect.client.records.DistanceRecord>()
         for ((h, steps, distM) in hourly) {
             val s = Instant.ofEpochSecond(h)
-            val e = Instant.ofEpochSecond(h + 3600)
+            val endTs = minOf(h + 3600, observedThrough)
+            if (endTs <= h) continue
+            val e = Instant.ofEpochSecond(endTs)
             if (steps > 0) stepRecs.add(
                 androidx.health.connect.client.records.StepsRecord(
                     startTime = s, startZoneOffset = zone.rules.getOffset(s),
                     endTime = e, endZoneOffset = zone.rules.getOffset(e),
                     count = steps,
-                    metadata = Metadata.autoRecordedWithId("hc-cloud-steps-$h", device)
+                    metadata = Metadata.autoRecorded(device, "hc-cloud-steps-$h", version)
                 )
             )
             if (distM > 0) distRecs.add(
@@ -695,7 +742,7 @@ object HcWriter {
                     startTime = s, startZoneOffset = zone.rules.getOffset(s),
                     endTime = e, endZoneOffset = zone.rules.getOffset(e),
                     distance = androidx.health.connect.client.units.Length.meters(distM),
-                    metadata = Metadata.autoRecordedWithId("hc-cloud-dist-$h", device)
+                    metadata = Metadata.autoRecorded(device, "hc-cloud-dist-$h", version)
                 )
             )
         }
@@ -713,31 +760,10 @@ object HcWriter {
         samples: List<Pair<Long, Long>>,
         batch: Int = 400,
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
-        zone: ZoneId = ZoneId.systemDefault()
+        zone: ZoneId = ZoneId.systemDefault(),
+        ownPackage: String? = null
     ): Pair<Int, Int> {
-        if (samples.isEmpty()) return 0 to 0
-        val buckets = LinkedHashMap<Long, MutableList<Pair<Long, Long>>>()
-        for (s in samples) {
-            val b = s.first / BUCKET * BUCKET
-            buckets.getOrPut(b) { ArrayList() }.add(s)
-        }
-        val all = buckets.map { (bucket, list) ->
-            val start = Instant.ofEpochSecond(bucket)
-            val end = Instant.ofEpochSecond(maxOf(list.last().first + 60, bucket + 60))
-            HeartRateRecord(
-                startTime = start,
-                startZoneOffset = zone.rules.getOffset(start),
-                endTime = end,
-                endZoneOffset = zone.rules.getOffset(end),
-                samples = list.map {
-                    HeartRateRecord.Sample(
-                        time = Instant.ofEpochSecond(it.first),
-                        beatsPerMinute = it.second
-                    )
-                },
-                metadata = Metadata.autoRecordedWithId("hc-cloud-hr-$bucket", device)
-            )
-        }
+        val all = heartRateRecords(client, samples, zone, ownPackage)
         var done = 0
         for (chunk in all.chunked(batch)) {
             client.insertRecords(chunk)
@@ -745,6 +771,7 @@ object HcWriter {
             onProgress(done, all.size)
             kotlinx.coroutines.delay(120)
         }
-        return samples.size to all.size
+        return all.sumOf { it.samples.size } to all.size
     }
+
 }

@@ -29,8 +29,12 @@ class HrSparkView @JvmOverloads constructor(
     private var tooltipBg = Color.parseColor("#E6E9EC")
     private var tooltipFg = Color.parseColor("#1B1F22")
 
-    private val line = Paint().apply { strokeWidth = 3f; isAntiAlias = true; style = Paint.Style.STROKE }
-    private val fill = Paint().apply { style = Paint.Style.FILL }
+    private val line = Paint().apply { strokeWidth = 2.2f * resources.displayMetrics.density; strokeJoin = Paint.Join.ROUND; strokeCap = Paint.Cap.ROUND; isAntiAlias = true; style = Paint.Style.STROKE }
+    private val fill = Paint().apply { style = Paint.Style.FILL; isAntiAlias = true }
+    private var lo = 30f
+    private var hi = 210f
+    private var startEpoch = 0L
+    private var endEpoch = 0L
     private val cross = Paint().apply {
         strokeWidth = 2f; isAntiAlias = true
         pathEffect = android.graphics.DashPathEffect(floatArrayOf(10f, 8f), 0f)
@@ -60,6 +64,10 @@ class HrSparkView @JvmOverloads constructor(
 
     fun setData(raw: List<Pair<Long, Long>>, accentColor: Int) {
         pts = downsample(raw)
+        lo = (pts.minOfOrNull { it.second }?.minus(5) ?: 30L).toFloat()
+        hi = (pts.maxOfOrNull { it.second }?.plus(5) ?: 210L).toFloat()
+        endEpoch = maxOf(System.currentTimeMillis() / 1000, pts.lastOrNull()?.first ?: 0L)
+        startEpoch = endEpoch - 24L * 3600
         accent = accentColor
         line.color = accent
         fill.color = Color.argb(38, Color.red(accent), Color.green(accent), Color.blue(accent))
@@ -100,14 +108,10 @@ class HrSparkView @JvmOverloads constructor(
     }
 
     private fun xOf(i: Int): Float {
-        val t0 = pts.first().first.toFloat()
-        val t1 = pts.last().first.toFloat().coerceAtLeast(t0 + 1f)
-        return (pts[i].first - t0) / (t1 - t0) * width
+        return ((pts[i].first - startEpoch).toDouble() / (endEpoch - startEpoch).coerceAtLeast(1L)).coerceIn(0.0, 1.0).toFloat() * width
     }
 
     private fun yOf(bpm: Long): Float {
-        val lo = (pts.minOf { it.second } - 5).coerceAtLeast(30).toFloat()
-        val hi = (pts.maxOf { it.second } + 5).coerceAtMost(210).toFloat()
         val span = (hi - lo).coerceAtLeast(1f)
         val usable = height - plotTop()
         return height - ((bpm - lo) / span) * (usable * 0.86f) - usable * 0.07f
@@ -186,9 +190,13 @@ class HrSparkView @JvmOverloads constructor(
             else { path.lineTo(x, y); area.lineTo(x, y) }
             if (i == pts.lastIndex) areaTopY = y
         }
-        area.lineTo(width.toFloat(), areaTopY)
-        area.lineTo(width.toFloat(), h)
+        area.lineTo(xOf(pts.lastIndex), areaTopY)
+        area.lineTo(xOf(pts.lastIndex), h)
         area.close()
+        fill.shader = android.graphics.LinearGradient(0f, 0f, 0f, h.coerceAtLeast(1f),
+            Color.argb(58, Color.red(accent), Color.green(accent), Color.blue(accent)),
+            Color.argb(0, Color.red(accent), Color.green(accent), Color.blue(accent)),
+            android.graphics.Shader.TileMode.CLAMP)
         canvas.drawPath(area, fill)
         canvas.drawPath(path, line)
 

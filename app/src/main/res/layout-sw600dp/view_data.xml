@@ -28,7 +28,7 @@
                 android:layout_height="wrap_content"
                 android:maxLines="2"
                 android:ellipsize="end"
-                android:text="本机 Health Connect"
+                android:text="@string/ui_617971c7c93f"
                 android:textAppearance="?attr/textAppearanceBodySmall"
                 android:textColor="?attr/colorOnSurfaceVariant" />
 
@@ -40,7 +40,7 @@
                 android:clickable="true"
                 android:focusable="true"
                 app:cardBackgroundColor="?attr/colorSurfaceContainer"
-                app:cardCornerRadius="12dp"
+                app:cardCornerRadius="24dp"
                 app:cardElevation="0dp"
                 app:strokeWidth="0dp">
 
@@ -61,7 +61,7 @@
                             android:id="@+id/stepsValue"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:text="步数 —"
+                            android:text="@string/ui_5e1b29f88bd8"
                             android:textAppearance="?attr/textAppearanceTitleMedium" />
 
                         <TextView
@@ -90,7 +90,7 @@
                 android:clickable="true"
                 android:focusable="true"
                 app:cardBackgroundColor="?attr/colorSurfaceContainer"
-                app:cardCornerRadius="12dp"
+                app:cardCornerRadius="24dp"
                 app:cardElevation="0dp"
                 app:strokeWidth="0dp">
 
@@ -111,7 +111,7 @@
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
                             android:layout_weight="1"
-                            android:text="心率 —"
+                            android:text="@string/ui_edc041019452"
                             android:textAppearance="?attr/textAppearanceTitleMedium" />
 
                         <TextView
@@ -157,7 +157,7 @@
                 android:clickable="true"
                 android:focusable="true"
                 app:cardBackgroundColor="?attr/colorSurfaceContainer"
-                app:cardCornerRadius="12dp"
+                app:cardCornerRadius="24dp"
                 app:cardElevation="0dp"
                 app:strokeWidth="0dp">
 
@@ -178,7 +178,7 @@
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
                             android:layout_weight="1"
-                            android:text="血氧 —"
+                            android:text="@string/ui_f5c5fe59f936"
                             android:textAppearance="?attr/textAppearanceTitleMedium" />
 
                         <TextView
@@ -224,7 +224,7 @@
                 android:clickable="true"
                 android:focusable="true"
                 app:cardBackgroundColor="?attr/colorSurfaceContainer"
-                app:cardCornerRadius="12dp"
+                app:cardCornerRadius="24dp"
                 app:cardElevation="0dp"
                 app:strokeWidth="0dp">
 
@@ -245,7 +245,7 @@
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
                             android:layout_weight="1"
-                            android:text="睡眠 —"
+                            android:text="@string/ui_d249dc4718a4"
                             android:textAppearance="?attr/textAppearanceTitleMedium" />
 
                         <TextView

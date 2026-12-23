@@ -17,9 +17,9 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="vertical"
-            android:paddingStart="16dp"
+            android:paddingStart="20dp"
             android:paddingTop="8dp"
-            android:paddingEnd="16dp"
+            android:paddingEnd="20dp"
             android:paddingBottom="32dp">
 
             <!-- 一句话状态 + 唯一下一步 -->
@@ -43,6 +43,14 @@
                         android:gravity="center_vertical"
                         android:orientation="horizontal">
 
+                        <ImageView
+                            android:id="@+id/settingsBrandIcon"
+                            android:layout_width="40dp"
+                            android:layout_height="40dp"
+                            android:layout_marginEnd="8dp"
+                            android:contentDescription="Health Bridge"
+                            android:src="@mipmap/ic_launcher" />
+
                         <TextView
                             android:id="@+id/settingsStatus"
                             android:layout_width="wrap_content"
@@ -52,7 +60,7 @@
                             android:paddingTop="4dp"
                             android:paddingEnd="12dp"
                             android:paddingBottom="4dp"
-                            android:text="正常"
+                            android:text="@string/ui_f78d037abccd"
                             android:textAppearance="?attr/textAppearanceLabelMedium"
                             android:textColor="?attr/colorOnSurface" />
 
@@ -62,7 +70,7 @@
                             android:layout_height="wrap_content"
                             android:layout_marginStart="10dp"
                             android:layout_weight="1"
-                            android:text="运行正常"
+                            android:text="@string/ui_644fe1d5daf6"
                             android:textAppearance="?attr/textAppearanceTitleLarge"
                             android:textColor="?attr/colorOnPrimaryContainer" />
                     </LinearLayout>
@@ -72,7 +80,7 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="6dp"
-                        android:text="最近同步 —"
+                        android:text="@string/ui_6573a79ab516"
                         android:textAppearance="?attr/textAppearanceBodyMedium"
                         android:textColor="?attr/colorOnPrimaryContainer" />
 
@@ -83,13 +91,44 @@
                         android:layout_height="wrap_content"
                             android:minHeight="40dp"
                         android:layout_marginTop="12dp"
-                        android:text="立即同步" />
+                        android:text="@string/ui_098d06ecac9c" />
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
 
             <TextView
                 style="@style/SettingsSection"
-                android:text="同步" />
+                android:text="@string/ui_5c7929fd4cd9" />
+
+            <com.google.android.material.card.MaterialCardView style="@style/SettingsCard">
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:orientation="vertical" android:padding="16dp">
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/switchPreferCloudSteps"
+                        android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:minHeight="48dp" android:text="@string/ui_b283cfcf4197"
+                        android:textAppearance="?attr/textAppearanceTitleMedium" />
+                    <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:text="@string/ui_2f2accd91870"
+                        android:textAppearance="?attr/textAppearanceBodySmall"
+                        android:textColor="?attr/colorOnSurfaceVariant" android:lineSpacingExtra="2dp"/>
+                    <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:text="@string/ui_ce0dabd794f5"
+                        android:textAppearance="?attr/textAppearanceBodySmall"
+                        android:textColor="?attr/colorOnSurfaceVariant" android:lineSpacingExtra="2dp"/>
+                    <TextView android:id="@+id/stepsConflictSummary"
+                        android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:text="@string/ui_724d1a06caf0"
+                        android:textAppearance="?attr/textAppearanceBodyMedium"
+                        android:textColor="?attr/colorOnSurface" android:lineSpacingExtra="2dp"/>
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
+
+            <TextView
+                style="@style/SettingsSection"
+                android:text="@string/ui_a5397524a592" />
 
             <com.google.android.material.card.MaterialCardView
                 style="@style/SettingsCard">
@@ -103,11 +142,12 @@
                     <TextView
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="这台设备做什么"
+                        android:text="@string/ui_afd1aa09a034"
                         android:textAppearance="?attr/textAppearanceTitleSmall" />
 
                     <com.google.android.material.chip.ChipGroup
                         android:id="@+id/roleGroup"
+                        android:visibility="gone"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="8dp"
@@ -116,18 +156,30 @@
 
                     <TextView
                         android:id="@+id/roleHint"
+                        android:visibility="gone"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="4dp"
-                        android:text="手机：从云端取数；平板：只拉取。"
+                        android:text="@string/ui_3ba888b0f187"
                         android:textAppearance="?attr/textAppearanceBodySmall"
                         android:textColor="?attr/colorOnSurfaceVariant" />
 
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/switchAutoSync"
+                        android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp" android:minHeight="48dp"
+                        android:text="@string/ui_10c650bf924e"
+                        android:textAppearance="?attr/textAppearanceTitleMedium" />
+                    <TextView android:id="@+id/autoSyncEstimate"
+                        android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:text="@string/ui_14522d731756"
+                        android:textAppearance="?attr/textAppearanceBodySmall"
+                        android:textColor="?attr/colorOnSurfaceVariant" android:lineSpacingExtra="2dp"/>
                     <TextView
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="16dp"
-                        android:text="多久同步一次"
+                        android:text="@string/ui_51420312e4a9"
                         android:textAppearance="?attr/textAppearanceTitleSmall" />
 
                     <com.google.android.material.chip.ChipGroup
@@ -155,7 +207,7 @@
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
                             android:layout_weight="1"
-                            android:text="回补历史"
+                            android:text="@string/ui_1574b0c7693c"
                             android:textAppearance="?attr/textAppearanceTitleSmall" />
 
                         <com.google.android.material.button.MaterialButton
@@ -164,7 +216,7 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:minHeight="40dp"
-                            android:text="90 天" />
+                            android:text="@string/ui_3bf6f8e1f141" />
 
                         <com.google.android.material.button.MaterialButton
                             android:id="@+id/btnBackfill365"
@@ -172,17 +224,54 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:minHeight="40dp"
-                            android:text="365 天" />
+                            android:text="@string/ui_496a7c305052" />
                     </LinearLayout>
 
                     <TextView
                         android:id="@+id/backfillState"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="按需补齐历史数据，不会重复写入。"
+                        android:text="@string/ui_7475578a5b26"
                         android:textAppearance="?attr/textAppearanceBodySmall"
                         android:textColor="?attr/colorOnSurfaceVariant" />
 
+                    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp" android:orientation="horizontal">
+                        <com.google.android.material.button.MaterialButton android:id="@+id/btnHistoryStartDate"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
+                            android:text="@string/ui_1f2919689118" />
+                        <com.google.android.material.button.MaterialButton android:id="@+id/btnHistoryEndDate"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
+                            android:layout_marginStart="8dp" android:text="@string/ui_f4b9b2b5de8a"/>
+                    </LinearLayout>
+                    <com.google.android.material.button.MaterialButton android:id="@+id/btnStartHistory"
+                        android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:text="@string/ui_b9734526bc2e"/>
+                    <com.google.android.material.progressindicator.LinearProgressIndicator android:id="@+id/historyProgress"
+                        android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp" android:visibility="gone" android:max="100"/>
+                    <TextView android:id="@+id/historyProgressSummary"
+                        android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp" android:text="@string/ui_15923ac1011d"
+                        android:textAppearance="?attr/textAppearanceBodyMedium"
+                        android:lineSpacingExtra="3dp"/>
+                    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp" android:orientation="horizontal">
+                        <com.google.android.material.button.MaterialButton android:id="@+id/btnResumeHistory"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
+                            android:text="@string/ui_a67f8c8659a2" android:enabled="false"/>
+                        <com.google.android.material.button.MaterialButton android:id="@+id/btnHistoryRefresh"
+                            style="@style/Widget.Material3.Button.TextButton"
+                            android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
+                            android:text="@string/ui_8cf2c88f982c"/>
+                    </LinearLayout>
+                    <com.google.android.material.button.MaterialButton android:id="@+id/btnPauseHistory"
+                        style="@style/Widget.Material3.Button.TextButton"
+                        android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:enabled="false" android:text="@string/ui_6af482ada5f8"/>
                     <View
                         android:layout_width="match_parent"
                         android:layout_height="1dp"
@@ -193,7 +282,7 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="12dp"
-                        android:text="账号与权限"
+                        android:text="@string/ui_46af53fd9e1c"
                         android:textAppearance="?attr/textAppearanceTitleSmall" />
 
                     <LinearLayout
@@ -208,7 +297,7 @@
                             android:layout_height="wrap_content"
                             android:minHeight="40dp"
                             android:layout_weight="1"
-                            android:text="恢复 HC 权限" />
+                            android:text="@string/ui_aafbb70a2114" />
 
                         <com.google.android.material.button.MaterialButton
                             android:id="@+id/btnLogin"
@@ -217,17 +306,17 @@
                             android:layout_height="wrap_content"
                             android:minHeight="40dp"
                             android:layout_weight="1"
-                            android:text="重新登录小米账号" />
+                            android:text="@string/ui_60b09d4f251a" />
                     </LinearLayout>
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
 
             <TextView
                 style="@style/SettingsSection"
-                android:text="MCP 服务" />
+                android:text="@string/ui_463f3bc770a3" android:visibility="gone" />
 
             <com.google.android.material.card.MaterialCardView
-                style="@style/SettingsCard">
+                style="@style/SettingsCard" android:visibility="gone">
 
                 <LinearLayout
                     android:layout_width="match_parent"
@@ -251,14 +340,14 @@
                                 android:id="@+id/mcpStatus"
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
-                                android:text="已关闭"
+                                android:text="@string/ui_f628761bf56a"
                                 android:textAppearance="?attr/textAppearanceTitleMedium" />
 
                             <TextView
                                 android:id="@+id/mcpEndpoint"
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
-                                android:text="127.0.0.1:8765 · 需要 Bearer"
+                                android:text="@string/ui_275f61ac657f"
                                 android:textAppearance="?attr/textAppearanceBodySmall"
                                 android:textColor="?attr/colorOnSurfaceVariant" />
                         </LinearLayout>
@@ -267,7 +356,7 @@
                             android:id="@+id/switchMcp"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:contentDescription="本机 MCP 服务器" />
+                            android:contentDescription="@string/ui_6dd94e804fe9" />
                     </LinearLayout>
 
                     <com.google.android.material.button.MaterialButton
@@ -277,7 +366,7 @@
                         android:layout_height="wrap_content"
                             android:minHeight="40dp"
                         android:layout_marginTop="12dp"
-                        android:text="管理 MCP" />
+                        android:text="@string/ui_a7201917281d" />
 
                     <!-- 迁移提示：只在旧客户端需要凭据时出现；一句话 + 一个动作 -->
                     <LinearLayout
@@ -294,7 +383,7 @@
                             android:id="@+id/mcpAuthNotice"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:text="旧客户端返回 401？创建静态 key，或只允许本机回环免鉴权。"
+                            android:text="@string/ui_b03403e11dcf"
                             android:textAppearance="?attr/textAppearanceBodySmall" />
 
                         <LinearLayout
@@ -309,7 +398,7 @@
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                             android:minHeight="40dp"
-                                android:text="处理" />
+                                android:text="@string/ui_9263e46a0109" />
 
                             <com.google.android.material.button.MaterialButton
                                 android:id="@+id/btnMcpNoticeDismiss"
@@ -317,7 +406,7 @@
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                             android:minHeight="40dp"
-                                android:text="知道了" />
+                                android:text="@string/ui_cb63c62e50f8" />
                         </LinearLayout>
                     </LinearLayout>
 
@@ -326,10 +415,10 @@
 
             <TextView
                 style="@style/SettingsSection"
-                android:text="连接" />
+                android:text="@string/ui_7328deebb5bc" android:visibility="gone" />
 
             <com.google.android.material.card.MaterialCardView
-                style="@style/SettingsCard">
+                style="@style/SettingsCard" android:visibility="gone">
 
                 <LinearLayout
                     android:layout_width="match_parent"
@@ -341,7 +430,7 @@
                         style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:hint="服务地址"
+                        android:hint="@string/ui_86e118291ed4"
                         app:helperText="服务端 MCP endpoint">
 
                         <com.google.android.material.textfield.TextInputEditText
@@ -357,7 +446,7 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="4dp"
-                        android:text="未检查"
+                        android:text="@string/ui_ed9ec8188cfa"
                         android:textAppearance="?attr/textAppearanceBodySmall"
                         android:textColor="?attr/colorOnSurfaceVariant" />
 
@@ -391,7 +480,7 @@
                             android:layout_height="wrap_content"
                             android:minHeight="40dp"
                             android:layout_weight="1"
-                            android:text="保存并重测" />
+                            android:text="@string/ui_1564db4fe81b" />
 
                         <com.google.android.material.button.MaterialButton
                             android:id="@+id/btnSaveFile"
@@ -400,14 +489,21 @@
                             android:layout_height="wrap_content"
                             android:minHeight="40dp"
                             android:layout_weight="1"
-                            android:text="从文件导入" />
+                            android:text="@string/ui_58333db9405c" />
                     </LinearLayout>
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
 
             <TextView
                 style="@style/SettingsSection"
-                android:text="外观" />
+                android:text="@string/ui_09b58aa3422c" />
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnAppLanguage"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Language / 语言" />
+
 
             <com.google.android.material.card.MaterialCardView
                 style="@style/SettingsCard">
@@ -428,13 +524,13 @@
                         <TextView
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:text="跟随系统配色"
+                            android:text="@string/ui_be8115b17e7d"
                             android:textAppearance="?attr/textAppearanceTitleSmall" />
 
                         <TextView
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:text="使用 Material You 取色"
+                            android:text="@string/ui_398f7fdc89b3"
                             android:textAppearance="?attr/textAppearanceBodySmall"
                             android:textColor="?attr/colorOnSurfaceVariant" />
                     </LinearLayout>
@@ -443,13 +539,13 @@
                         android:id="@+id/switchDyn"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:contentDescription="跟随系统配色" />
+                        android:contentDescription="@string/ui_be8115b17e7d" />
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
 
             <TextView
                 style="@style/SettingsSection"
-                android:text="诊断" />
+                android:text="@string/ui_e0b478941707" />
 
             <com.google.android.material.card.MaterialCardView
                 style="@style/SettingsCard">
@@ -459,6 +555,15 @@
                     android:layout_height="wrap_content"
                     android:orientation="vertical">
 
+                    <com.google.android.material.button.MaterialButton android:id="@+id/btnLocalDiagnostic"
+                        android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:layout_marginStart="16dp" android:layout_marginEnd="16dp"
+                        android:layout_marginTop="12dp" android:text="@string/ui_2fdb9813813f"/>
+                    <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:paddingStart="20dp" android:paddingEnd="20dp"
+                        android:paddingBottom="6dp" android:text="@string/ui_2902a33a8f8e"
+                        android:textAppearance="?attr/textAppearanceBodySmall"
+                        android:textColor="?attr/colorOnSurfaceVariant"/>
                     <LinearLayout
                         android:id="@+id/diagHeader"
                         android:layout_width="match_parent"
@@ -472,14 +577,14 @@
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
                             android:layout_weight="1"
-                            android:text="同步记录与日志"
+                            android:text="@string/ui_99e9509f4368"
                             android:textAppearance="?attr/textAppearanceTitleSmall" />
 
                         <TextView
                             android:id="@+id/diagChevron"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="展开"
+                            android:text="@string/ui_b0e24833f752"
                             android:textAppearance="?attr/textAppearanceLabelMedium"
                             android:textColor="?attr/colorPrimary" />
                     </LinearLayout>
@@ -489,18 +594,19 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:orientation="vertical"
-                        android:paddingStart="16dp"
-                        android:paddingEnd="16dp"
+                        android:paddingStart="20dp"
+                        android:paddingEnd="20dp"
                         android:paddingBottom="16dp"
                         android:visibility="gone">
 
                         <com.google.android.material.materialswitch.MaterialSwitch
                             android:id="@+id/switchAllowShot"
+                        android:visibility="gone"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:contentDescription="允许管理页截屏（调试）"
+                            android:contentDescription="@string/ui_ef31ef8ee1b7"
                             android:layout_marginBottom="8dp"
-                            android:text="允许管理页截屏（调试）"
+                            android:text="@string/ui_ef31ef8ee1b7"
                             android:textAppearance="?attr/textAppearanceBodyMedium" />
 
                         <TextView
@@ -508,13 +614,13 @@
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:textAppearance="?attr/textAppearanceBodySmall"
-                            android:text="（还没有记录）" />
+                            android:text="@string/ui_c0d2265a76b7" />
 
                         <TextView
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="16dp"
-                            android:text="日志"
+                            android:text="@string/ui_4de50894b8c1"
                             android:textAppearance="?attr/textAppearanceTitleSmall" />
 
                         <TextView
@@ -525,7 +631,7 @@
                             android:textAppearance="?attr/textAppearanceBodySmall"
                             android:textColor="?attr/colorOnSurfaceVariant"
                             android:textIsSelectable="true"
-                            android:text="（暂无日志）" />
+                            android:text="@string/ui_e8e75d1943d0" />
 
                         <LinearLayout
                             android:layout_width="match_parent"
@@ -534,12 +640,13 @@
 
                             <com.google.android.material.button.MaterialButton
                                 android:id="@+id/btnExport"
+                        android:visibility="gone"
                                 style="@style/Widget.Material3.Button.TextButton"
                                 android:layout_width="0dp"
                                 android:layout_height="wrap_content"
                             android:minHeight="40dp"
                                 android:layout_weight="1"
-                                android:text="导出日志" />
+                                android:text="@string/ui_252fed947811" />
 
                             <com.google.android.material.button.MaterialButton
                                 android:id="@+id/btnClearLog"
@@ -548,7 +655,7 @@
                                 android:layout_height="wrap_content"
                             android:minHeight="40dp"
                                 android:layout_weight="1"
-                                android:text="清空日志" />
+                                android:text="@string/ui_1ef9339dbae3" />
                         </LinearLayout>
                     </LinearLayout>
                 </LinearLayout>

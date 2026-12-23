@@ -4,6 +4,6 @@
     <item
         android:id="@+id/action_refresh"
         android:icon="@drawable/ic_refresh"
-        android:title="刷新"
+        android:title="@string/ui_38108eaa1d32"
         app:showAsAction="ifRoom" />
 </menu>

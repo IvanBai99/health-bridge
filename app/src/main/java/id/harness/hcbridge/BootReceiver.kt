@@ -17,11 +17,6 @@ class BootReceiver : BroadcastReceiver() {
             "android.intent.action.QUICKBOOT_POWERON" -> {
                 Log.i(SyncWorker.TAG, "启动/升级广播：${intent.action} → 重排同步 + 补一次")
                 SyncWorker.schedule(ctx)
-                runCatching {
-                    if (Prefs.mcpEnabled(ctx))
-                        ctx.startForegroundService(Intent(ctx, McpService::class.java))
-                    Log.i(SyncWorker.TAG, "开机拉起 MCP 服务")
-                }
                 if (Prefs.hasCreds(ctx)) SyncWorker.runNow(ctx)
             }
         }

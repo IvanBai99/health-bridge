@@ -2,9 +2,6 @@ package id.harness.hcbridge
 
 import id.harness.hcbridge.auth.Endpoints
 import id.harness.hcbridge.auth.Tunnel
-import java.io.InputStream
-import java.net.HttpURLConnection
-import java.net.URL
 import org.json.JSONObject
 
 /** 单个探活响应体的读取上限：发现文档只有几百字节，超过就让 JVM 别再吃内存。 */
@@ -30,41 +27,8 @@ fun interface HttpFetch {
  * 所以不需要 tunnel token，也不会把 token 发给 Cloudflare 之外的地方。
  */
 class HttpUrlFetch : HttpFetch {
-
-    override fun get(url: String, timeoutMs: Int): Pair<Int, String> {
-        var conn: HttpURLConnection? = null
-        try {
-            conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = timeoutMs
-                readTimeout = timeoutMs
-                instanceFollowRedirects = false
-                useCaches = false
-                setRequestProperty("Accept", "application/json")
-                // 故意不加 Authorization：探活只证明"公网能到这个 app"，不证明凭据有效
-            }
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            return code to readCapped(stream)
-        } finally {
-            runCatching { conn?.disconnect() }
-        }
-    }
-
-    /** 最多读 [TUNNEL_PROBE_MAX_BODY] 字节（字符数按字节上界近似）：边缘出错时不能把整个错误页读进来。 */
-    private fun readCapped(stream: InputStream?): String {
-        if (stream == null) return ""
-        val out = StringBuilder()
-        val chunk = CharArray(4096)
-        stream.bufferedReader().use { r ->
-            while (out.length < TUNNEL_PROBE_MAX_BODY) {
-                val n = r.read(chunk, 0, minOf(chunk.size, TUNNEL_PROBE_MAX_BODY - out.length))
-                if (n < 0) break
-                out.append(chunk, 0, n)
-            }
-        }
-        return out.toString()
-    }
+    override fun get(url: String, timeoutMs: Int): Pair<Int, String> =
+        403 to "Local-only build: network probe disabled"
 }
 
 /**

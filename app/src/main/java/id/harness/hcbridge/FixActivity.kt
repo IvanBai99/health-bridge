@@ -21,6 +21,11 @@ class FixActivity : Activity() {
 
     private lateinit var tv: TextView
 
+    override fun attachBaseContext(newBase: android.content.Context) {
+        AppLanguage.restore(newBase)
+        super.attachBaseContext(AppLanguage.localizedContext(newBase))
+    }
+
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
         tv = TextView(this)
@@ -35,13 +40,12 @@ class FixActivity : Activity() {
             checkSelfPermission(it) != android.content.pm.PackageManager.PERMISSION_GRANTED
         }
         if (missing.isEmpty()) {
-            tv.text = "权限都在，已触发一次同步。"
+            tv.text = AppLanguage.t("权限都在，已触发一次同步。", "Permissions granted; sync triggered.")
             SyncWorker.runNow(this)
             tv.postDelayed({ finish() }, 1200)
             return
         }
-        tv.text = "需要恢复 Health Connect 权限（${missing.size} 项：" +
-            id.harness.hcbridge.logic.HcPermissions.describe(missing, 6) + "），请在弹窗里点“允许”。"
+        tv.text = AppLanguage.t("需要恢复 Health Connect 权限（${missing.size} 项：" + id.harness.hcbridge.logic.HcPermissions.describe(missing, 6) + "），请在弹窗里点“允许”。", "Restore ${missing.size} Health Connect permissions. Choose Allow in the permission prompt.")
         requestPermissions(missing.toTypedArray(), REQ)
     }
 
@@ -53,13 +57,12 @@ class FixActivity : Activity() {
         }
         if (missing.isEmpty()) {
             AppLog.log(this, "perm", "权限已恢复")
-            tv.text = "已恢复权限，正在同步…"
+            tv.text = AppLanguage.t("已恢复权限，正在同步…", "Permissions restored; syncing…")
             SyncWorker.runNow(this)
             tv.postDelayed({ finish() }, 1500)
         } else {
             AppLog.log(this, "perm", "仍被拒绝：${missing.joinToString(", ")}")
-            tv.text = "还有 ${missing.size} 项被拒绝：${missing.joinToString(", ")}\n" +
-                "可再点一次通知，或到 系统设置 → 应用 → Health Connect → 应用权限 里打开。"
+            tv.text = AppLanguage.t("还有 ${missing.size} 项被拒绝：${missing.joinToString(", ")}\n可到系统设置 → Health Connect → 应用权限打开。", "${missing.size} permissions denied: ${missing.joinToString(", ")}\nOpen system Settings → Health Connect → App permissions.")
         }
     }
 }

@@ -30,6 +30,13 @@ class LoginCookieTest {
     }
 
     @Test
+    fun rejectsConflictingCookiesAndHeaderInjection() {
+        assertNull(LoginCookie.parse("userId=1; userId=2; passToken=x"))
+        assertNull(LoginCookie.parse("userId=1; passToken=x; passToken=y"))
+        assertNull(LoginCookie.parse("userId=1; passToken=x\r\nHost: evil"))
+    }
+
+    @Test
     fun returnsNullForBlankOrMalformedInput() {
         assertNull(LoginCookie.parse(null))
         assertNull(LoginCookie.parse(""))

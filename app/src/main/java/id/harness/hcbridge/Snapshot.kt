@@ -109,7 +109,7 @@ data class Snapshot(
             val status = withContext(Dispatchers.IO) {
                 SyncStatus.read(ctx) ?: prefsStatus(ctx)
             }
-            val remote = withContext(Dispatchers.IO) { Remote.check(Prefs.remoteUrl(ctx), Prefs.remoteToken(ctx)) }
+            val remote: Remote.Check? = null
 
             var base = Snapshot(
                 hcOk = HealthConnectClient.getSdkStatus(ctx) == HealthConnectClient.SDK_AVAILABLE,

@@ -19,6 +19,11 @@ class MetricDetailActivity : AppCompatActivity() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var metric = "heart_rate"
 
+    override fun attachBaseContext(newBase: android.content.Context) {
+        AppLanguage.restore(newBase)
+        super.attachBaseContext(AppLanguage.localizedContext(newBase))
+    }
+
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
         applySystemBarAppearance()
@@ -30,8 +35,8 @@ class MetricDetailActivity : AppCompatActivity() {
     }
 
     private fun titleOf(m: String) = when (m) {
-        "sleep" -> "睡眠"; "spo2" -> "血氧"; "steps" -> "步数"
-        "body" -> "体成分"; "heart_rate" -> "心率"; else -> "心率"
+        "sleep" -> AppLanguage.t("睡眠", "Sleep"); "spo2" -> AppLanguage.t("血氧", "Blood oxygen"); "steps" -> AppLanguage.t("步数", "Steps")
+        "body" -> AppLanguage.t("体成分", "Body composition"); "heart_rate" -> AppLanguage.t("心率", "Heart rate"); else -> AppLanguage.t("心率", "Heart rate")
     }
 
     override fun onResume() {

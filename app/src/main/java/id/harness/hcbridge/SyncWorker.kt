@@ -5,6 +5,7 @@ import android.app.NotificationManager
 import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Log
 import androidx.health.connect.client.HealthConnectClient
@@ -17,11 +18,22 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import id.harness.hcbridge.logic.ActivityOriginPolicy
+import id.harness.hcbridge.logic.MetricLedger
 import id.harness.hcbridge.logic.HcPermissions
+import id.harness.hcbridge.logic.HistoryBackfillStatus
+import androidx.health.connect.client.records.StepsRecord
+import androidx.health.connect.client.records.DistanceRecord
+import java.time.Instant
+import java.time.LocalDate
 import id.harness.hcbridge.logic.NetFailure
 import id.harness.hcbridge.logic.SleepMerge
 import id.harness.hcbridge.logic.SleepStages
 import id.harness.hcbridge.logic.UpstreamFreshness
+import id.harness.hcbridge.logic.syncCatching
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
 import java.io.OutputStream
 import java.nio.charset.StandardCharsets
@@ -46,6 +58,9 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
 
     /** 本轮的上游判定（`upstream` 字段），写状态文件时自动跟上 */
     private var upstreamExtra: JSONObject? = null
+    private var runStartedMs = 0L
+    private var runStartedWallTs = 0L
+    private val metrics = MetricLedger()
 
     companion object {
         const val TAG = "HCBridge"
@@ -59,8 +74,8 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
         /** 睡眠空夜体检：只看最近多少天（云端宽窗口能查回去） */
         private const val DAYS = 30
 
-        /** 催完上游后等多久再补拉（给它连手环 + 上传的时间） */
-        private const val KICK_SETTLE_MS = 25_000L
+        /** 所有模式串行写入，避免状态、凭据轮换或 HC 写入互相覆盖。 */
+        private val syncMutex = Mutex()
 
         /** 睡眠记录元数据版本（见 Prefs.sleepMetaVersion） */
         private const val SLEEP_META_V = 3
@@ -75,15 +90,21 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
         private const val GAP_CHECK_INTERVAL_S = 6 * 3600L
 
         fun schedule(context: Context) {
+            val manager = WorkManager.getInstance(context)
+            if (Prefs.autoSyncPaused(context)) {
+                manager.cancelUniqueWork(WORK_NAME)
+                manager.cancelUniqueWork("hc-upstream-retry")
+                return
+            }
             val constraints = Constraints.Builder()
                 .setRequiredNetworkType(NetworkType.CONNECTED)
                 .build()
             val req = PeriodicWorkRequestBuilder<SyncWorker>(Prefs.interval(context).toLong(), TimeUnit.MINUTES)
+                .setInputData(androidx.work.workDataOf("automatic" to true))
                 .setConstraints(constraints)
                 .setBackoffCriteria(androidx.work.BackoffPolicy.EXPONENTIAL, 10, TimeUnit.MINUTES)
                 .build()
-            WorkManager.getInstance(context)
-                .enqueueUniquePeriodicWork(WORK_NAME, ExistingPeriodicWorkPolicy.UPDATE, req)
+            manager.enqueueUniquePeriodicWork(WORK_NAME, ExistingPeriodicWorkPolicy.UPDATE, req)
         }
 
         /**
@@ -95,19 +116,38 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
         fun runNow(context: Context, force: Boolean = true) {
             val req = OneTimeWorkRequestBuilder<SyncWorker>()
                 .setInputData(androidx.work.workDataOf("force" to force))
+                .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+                .setBackoffCriteria(androidx.work.BackoffPolicy.EXPONENTIAL, 2, TimeUnit.MINUTES)
                 .build()
             WorkManager.getInstance(context)
-                .enqueueUniqueWork("hc-sync-now", ExistingWorkPolicy.REPLACE, req)
+                .enqueueUniqueWork("hc-sync-now", ExistingWorkPolicy.KEEP, req)
         }
 
-        /** 历史回补：一次性拉 [days] 天（分批写 HC，幂等可重跑） */
+        /** Legacy range buttons start a durable date plan; unfinished plans are not overwritten. */
         fun runBackfill(context: Context, days: Int) {
+            val today = LocalDate.now()
+            val old = HistoryBackfillStore.load(context)
+            if (old == null || old.status == HistoryBackfillStatus.COMPLETE) {
+                HistoryBackfillStore.start(context, today.minusDays(days.coerceIn(1,365).toLong() - 1), today)
+            } else HistoryBackfillStore.resume(context)
+            runHistory(context)
+        }
+        fun runHistory(context: Context) {
+            val plan = HistoryBackfillStore.load(context) ?: return
+            if (plan.status != HistoryBackfillStatus.RUNNING) return
+            enqueueHistory(context, plan.id, ExistingWorkPolicy.KEEP)
+        }
+        fun pauseHistory(context: Context) {
+            HistoryBackfillStore.pause(context)
+            WorkManager.getInstance(context).cancelUniqueWork("hc-backfill")
+        }
+        private fun enqueueHistory(context: Context, planId: String, policy: ExistingWorkPolicy) {
             val req = OneTimeWorkRequestBuilder<SyncWorker>()
-                .setInputData(androidx.work.workDataOf("days" to days))
+                .setInputData(androidx.work.workDataOf("historyId" to planId, "force" to true))
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+                .setBackoffCriteria(androidx.work.BackoffPolicy.EXPONENTIAL, 2, TimeUnit.MINUTES)
                 .build()
-            WorkManager.getInstance(context)
-                .enqueueUniqueWork("hc-backfill", ExistingWorkPolicy.REPLACE, req)
+            WorkManager.getInstance(context).enqueueUniqueWork("hc-backfill", policy, req)
         }
 
         /**
@@ -162,18 +202,20 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .build()
             WorkManager.getInstance(context)
-                .enqueueUniqueWork("hc-upstream-kick", ExistingWorkPolicy.REPLACE, req)
+                .enqueueUniqueWork("hc-upstream-kick", ExistingWorkPolicy.KEEP, req)
         }
 
         /** 催完等几分钟再补拉一次（连手环 + 上传不是秒级的）。 */
         private fun retrySoon(context: Context, minutes: Long) {
+            if (Prefs.autoSyncPaused(context)) return
             val req = OneTimeWorkRequestBuilder<SyncWorker>()
-                .setInputData(androidx.work.workDataOf("force" to true))
+                .setInputData(androidx.work.workDataOf("force" to true, "automatic" to true))
+                .setBackoffCriteria(androidx.work.BackoffPolicy.EXPONENTIAL, 2, TimeUnit.MINUTES)
                 .setInitialDelay(minutes, TimeUnit.MINUTES)
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .build()
             WorkManager.getInstance(context)
-                .enqueueUniqueWork("hc-upstream-retry", ExistingWorkPolicy.REPLACE, req)
+                .enqueueUniqueWork("hc-upstream-retry", ExistingWorkPolicy.KEEP, req)
         }
 
         /**
@@ -189,43 +231,43 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
         }
     }
 
-    override suspend fun doWork(): Result {
+    override suspend fun doWork(): Result = syncMutex.withLock { doWorkLocked() }
+
+    private suspend fun doWorkLocked(): Result {
+        runStartedMs = SystemClock.elapsedRealtime()
+        runStartedWallTs = System.currentTimeMillis() / 1000
         val ctx = applicationContext
+        val historyId = inputData.getString("historyId")
+        val historySlice = historyId?.let { HistoryBackfillStore.nextSlice(ctx)?.takeIf { slice -> slice.planId == it } }
+        if (historyId != null && historySlice == null) return Result.success()
+        val automatic = inputData.getBoolean("automatic", false)
+        if (automatic && Prefs.autoSyncPaused(ctx)) return Result.success()
+        if (automatic) Prefs.setLastAutoAttempt(ctx, System.currentTimeMillis() / 1000)
         val prefs = Prefs.get(ctx)
 
         AppLog.log(ctx, "sync", "开始（上次写入 ${Prefs.lastTs(ctx)}，间隔 ${Prefs.interval(ctx)}min）")
-        if (Prefs.role(ctx) == "secondary") {
-            val (n, note) = SecondarySync.run(ctx)
-            AppLog.log(ctx, "sync", "副设备模式：写入 $n 样本（$note）")
-            // 状态文件由 SecondarySync 自己写（state=secondary-ok/secondary-failed + hint + notes）。
-            // 这里再写一遍会把失败原因盖掉——2026-10-18 平板那次就是因为被盖成 "ok-no-new"，
-            // 外面只能看到一个“正常”的假象。
-            SyncHistory.add(ctx, if (n > 0) "secondary" else "no_new", n, 0)
-            if (n == 0 && note.contains("失败")) {
-                notify("HC Bridge 副机同步失败", note.take(180))
-            }
-            return Result.success()
-        }
-
         val creds = Prefs.creds(ctx)
         if (creds == null) {
+            historySlice?.let { HistoryBackfillStore.failSlice(ctx, it, "auth") }
             AppLog.log(ctx, "sync", "失败：未配置账号")
             // 早退也要落状态：否则面板只剩一句“云端未取到”，看不出是没登录（新装后就会撞上）
             writeStatusFile("no-account", 0, Prefs.lastTs(ctx))
-            notify("HC Bridge 未配置账号", "先在 Termux 里执行 hc-bridge-bootstrap 导入小米账号凭据")
+            notify("HC Bridge 未配置账号", "请在应用内用小米账号扫码登录", LoginActivity::class.java)
             return Result.failure()
         }
 
         val status = HealthConnectClient.getSdkStatus(ctx)
         if (status != HealthConnectClient.SDK_AVAILABLE) {
+            historySlice?.let { HistoryBackfillStore.failSlice(ctx, it, "permission") }
             return retryOrFail("Health Connect 不可用（$status）")
         }
         val client = HealthConnectClient.getOrCreate(ctx)
 
         // 权限自检（HC 会在长期不用时回收权限，Android 15 也会自动回收闲置的运行时权限）
-        val granted = runCatching { client.permissionController.getGrantedPermissions() }.getOrElse { emptySet() }
+        val granted = syncCatching { client.permissionController.getGrantedPermissions() }.getOrElse { emptySet() }
         val need = HcPermissions.core
         if (!granted.containsAll(need)) {
+            historySlice?.let { HistoryBackfillStore.failSlice(ctx, it, "permission") }
             val msg = "HC 心率读写权限被回收（granted=${need.count { it in granted }}/${need.size}）"
             Prefs.setStatus(ctx, msg)
             AppLog.log(ctx, "sync", "失败：$msg")
@@ -272,6 +314,7 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                 )
                 Result.success()
             } catch (e: Throwable) {
+                if (e is CancellationException) throw e
                 Log.w(TAG, "活动去重失败", e)
                 AppLog.log(ctx, "activity-cleanup", "异常：${e.message}")
                 retryOrFail(e.message ?: "activity-cleanup failed")
@@ -306,6 +349,7 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                 clearNotification()
                 Result.success()
             } catch (e: Throwable) {
+                if (e is CancellationException) throw e
                 Log.w(TAG, "睡眠去重失败", e)
                 AppLog.log(ctx, "sleep-cleanup", "异常：${e.message}")
                 writeStatusFile("error: sleep-cleanup ${e.message}", 0, Prefs.lastTs(ctx))
@@ -318,7 +362,8 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
         val now = System.currentTimeMillis() / 1000
         val last = Prefs.lastTs(ctx)
         val backfillDays = inputData.getInt("days", 0)
-        val force = inputData.getBoolean("force", false)
+        val kickNow = inputData.getBoolean("kickNow", false)
+        val force = inputData.getBoolean("force", false) || kickNow
         if (!force && !forceGap && backfillDays == 0 && last > 0 && (now - last) < RECENT_SYNC_SKIP_S && Prefs.fails(ctx) == 0) {
             AppLog.log(ctx, "sync", "跳过：距上次写入仅 ${now - last}s（省电）")
             return Result.success()
@@ -434,81 +479,66 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                 return Result.success()
             }
 
-            // 1b) 历史回补：按 30 天切片，边拉边写（内存可控、可重跑）
-            if (backfillDays > 0) {
-                var cursor = now - backfillDays.toLong() * 86400
-                var totalSamples = 0
-                var totalRecords = 0
-                var maxSeen = last
-                while (cursor < now) {
-                    val sliceEnd = minOf(cursor + 30L * 86400, now)
-                    val slice = CloudApi.fetchHeartRate(session, cursor, sliceEnd)
-                    if (slice.isNotEmpty()) {
-                        val (n, r) = HcWriter.insertHeartRateChunked(
-                            client, slice,
-                            onProgress = { done, total ->
-                                if (done % 2000 < 400) {
-                                    writeStatusFile(
-                                        "backfilling ${totalSamples + done} 采样 / ${totalRecords + done} 记录（窗口 ${backfillDays}d）",
-                                        totalSamples + done, maxOf(maxSeen, slice.last().first)
-                                    )
-                                }
-                            }
-                        )
-                        totalSamples += n
-                        totalRecords += r
-                        maxSeen = maxOf(maxSeen, slice.last().first)
-                    }
-                    // 同一窗口也搬 睡眠/血氧/步数缺口
-                    val other = syncOtherTypes(client, session, cursor, sliceEnd)
-                    if (other.isNotEmpty()) AppLog.log(ctx, "backfill", other)
-                    cursor = sliceEnd + 1
-                    Log.i(TAG, "回补进度：cursor=$cursor 累计 $totalSamples 采样 / $totalRecords 记录；$other")
-                    kotlinx.coroutines.delay(300)
+            // One persisted slice per Worker: commit only after core HR/sleep read+write succeeds.
+            if (historySlice != null) {
+                val plan = HistoryBackfillStore.load(ctx) ?: return Result.success()
+                if (plan.id != historySlice.planId || plan.status != HistoryBackfillStatus.RUNNING) return Result.success()
+                val sliceEnd = minOf(historySlice.toExclusive - 1, now)
+                val from = historySlice.from
+                val zone = plan.zoneId
+                val raw = syncCatching { CloudApi.fetchHeartRate(session, from, sliceEnd) }
+                    .onFailure { metrics.fail("heart_rate", metricError(it)) }.getOrThrow()
+                metrics.observe("heart_rate", raw.size, raw.lastOrNull()?.first ?: 0L)
+                val (n, r) = HcWriter.insertHeartRateChunked(client, raw, zone = zone, ownPackage = ctx.packageName)
+                metrics.finish("heart_rate", r, reason = if (raw.isEmpty()) "no_valid_samples" else if (r == 0) "already_present" else "")
+                val sleepObservation = SleepObservation()
+                val other = syncOtherTypes(client, session, from, sliceEnd, observation = sleepObservation, zoneOverride = zone)
+                if (other.isNotEmpty()) AppLog.log(ctx, "backfill", other)
+                if (metrics.anyFailed() || !sleepObservation.observed) {
+                    AppLog.log(ctx, "backfill", "本片未完成：${metrics.failedKeys().joinToString(",")}; 保留原游标")
+                    HistoryBackfillStore.failSlice(ctx, historySlice, "partial")
+                    writeStatusFile("history-partial", r, raw.lastOrNull()?.first ?: 0L)
+                    return Result.failure()
                 }
-                Prefs.setLastTs(ctx, maxSeen)
+                val heartDates = raw.map { LocalDate.ofInstant(Instant.ofEpochSecond(it.first), zone) }.toSet()
+                val updated = HistoryBackfillStore.completeSlice(ctx, historySlice, heartDates,
+                    sleepObservation.dates, sleepObservation.observed) ?: return Result.failure()
+                if (updated.id != historySlice.planId || updated.nextDate < historySlice.endExclusiveDate) return Result.failure()
+                val latest = raw.lastOrNull()?.first ?: 0L
+                Prefs.setLastTs(ctx, maxOf(Prefs.lastTs(ctx), latest))
                 Prefs.setFails(ctx, 0)
-                Prefs.setStatus(ctx, "ok-backfill: $totalSamples 采样 / $totalRecords 记录")
-                AppLog.log(ctx, "backfill", "完成：$totalSamples 采样 / $totalRecords 记录（窗口 ${backfillDays}d）")
-                SyncHistory.add(ctx, "backfill", totalSamples, totalRecords, "${backfillDays}d")
-                writeStatusFile("ok-backfill ${backfillDays}d", totalSamples, maxSeen)
+                val summary = "历史回补 ${updated.doneDays}/${updated.totalDays} 天"
+                Prefs.setStatus(ctx, summary)
+                SyncHistory.add(ctx, "backfill", n, r, summary)
+                writeStatusFile(if (updated.status == HistoryBackfillStatus.COMPLETE) "ok-backfill" else "backfilling",
+                    r, latest, JSONObject().put("observed_hr_ts", latest))
+                if (updated.status == HistoryBackfillStatus.RUNNING) enqueueHistory(ctx, updated.id, ExistingWorkPolicy.APPEND_OR_REPLACE)
                 clearNotification()
                 return Result.success()
             }
 
-            // 1c) 手动「唤醒上游」（面板按钮 / 通知 / MCP hc_kick）：不看判定，直接催 + 补拉
-            if (inputData.getBoolean("kickNow", false)) {
-                val seen = HashMap<String, Long>()
-                val other = syncOtherTypes(
-                    client, session, now - 2 * 86400, now,
-                    forceGap = true, gapDays = DAYS, seen = seen
-                )
-                val up = upstreamPass(client, session, seen, force = true)
-                val state = "ok-kick: $up"
-                Prefs.setStatus(ctx, state)
-                AppLog.log(ctx, "upstream", "手动唤醒：$up（补拉 $other）")
-                SyncHistory.add(ctx, "upstream_kick", 0, 0, up)
-                writeStatusFile(state, 0, Prefs.lastTs(ctx))
-                clearNotification()
-                return Result.success()
-            }
-
+            // 唤醒请求走同一条心率同步路径；不再跳过主指标。
             // 2) 日常增量：拉心率
-            val raw = CloudApi.fetchHeartRate(session, from, now)
+            val raw = syncCatching { CloudApi.fetchHeartRate(session, from, now) }.onFailure { metrics.fail("heart_rate", metricError(it)) }.getOrThrow()
+            val observedHrTs = raw.lastOrNull()?.first ?: 0L
+            metrics.observe("heart_rate", raw.size, observedHrTs)
             val fresh = raw.filter { it.first > last }
             if (fresh.isEmpty()) {
+                metrics.finish("heart_rate", reason = if (raw.isEmpty()) "no_valid_samples" else "no_new_samples")
                 Prefs.setFails(ctx, 0)
                 Prefs.setStatus(ctx, "ok: 无新采样（窗口拉回 ${raw.size} 条）")
                 AppLog.log(ctx, "sync", "无新采样（拉回 ${raw.size} 条，last=${last}）")
                 val seen = HashMap<String, Long>()
-                raw.lastOrNull()?.let { seen["heart_rate"] = it.first }
+                seen["heart_rate"] = observedHrTs
+                seen["rows"] = raw.size.toLong()
                 val other = syncOtherTypes(client, session, from, now, forceGap, gapDays, seen)
                 if (other.isNotEmpty()) AppLog.log(ctx, "sync", "其它类型：$other")
-                val up = upstreamPass(client, session, seen, force = false)
+                val up = upstreamPass(client, seen, force = kickNow)
                 SyncHistory.add(ctx, "no_new", 0, 0, "窗口 ${raw.size} 条；$up")
                 writeStatusFile(
-                    "ok-no-new", 0, last,
+                    "ok-no-new", 0, observedHrTs,
                     JSONObject().put("from", from).put("to", now).put("fetched", raw.size)
+                        .put("observed_hr_ts", observedHrTs)
                 )
                 clearNotification()
                 return Result.success()
@@ -516,22 +546,27 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             // 3) 写 HC —— 写**整个窗口**而不是只写新样本：
             //    record 的 clientRecordId 是按 15 分钟桶算的，HC 对同 id 是“替换”；
             //    若只盖新样本，会把同一个桶里较早的样本顶掉（实测总量会慢慢变少）。
-            val (n, recs) = HcWriter.insertHeartRate(client, raw)
+            val (n, recs) = HcWriter.insertHeartRate(client, raw, ownPackage = ctx.packageName)
+            metrics.finish("heart_rate", upserted = recs, reason = if (recs == 0) "already_present" else "")
             val maxT = fresh.last().first
             Prefs.setLastTs(ctx, maxOf(last, maxT))
             Prefs.setFails(ctx, 0)
             Prefs.setStatus(ctx, "ok: 写入 $n 采样 / $recs 记录（新 ${fresh.size}）")
             val seen = HashMap<String, Long>()
-            raw.lastOrNull()?.let { seen["heart_rate"] = it.first }
+            seen["heart_rate"] = observedHrTs
+            seen["rows"] = raw.size.toLong()
             val other = syncOtherTypes(client, session, from, now, forceGap, gapDays, seen)
-            val up = upstreamPass(client, session, seen, force = false)
+            val up = upstreamPass(client, seen, force = kickNow)
             AppLog.log(ctx, "sync", "成功：桶 $n 采样 / $recs 记录（新增 ${fresh.size}），max_t=$maxT；$other；$up")
             SyncHistory.add(ctx, "ok", fresh.size, recs, "max_t=$maxT")
-            writeStatusFile("ok", fresh.size, maxT, JSONObject().put("inserted_samples", n))
+            writeStatusFile("ok", fresh.size, observedHrTs, JSONObject().put("inserted_samples", n)
+                .put("observed_hr_ts", observedHrTs))
             clearNotification()
             Log.i(TAG, "同步完成：桶 $n 采样 / $recs 记录（新增 ${fresh.size}），max_t=$maxT")
             Result.success()
         } catch (e: CloudApi.AuthException) {
+            historySlice?.let { HistoryBackfillStore.failSlice(ctx, it, "auth") }
+            metrics.failPending("auth")
             // 账号侧失效：不重试（重试也没用），直接报警提示重新导入
             Prefs.setStatus(ctx, "auth: ${e.message}")
             AppLog.log(ctx, "sync", "登录态失效：${e.message}")
@@ -544,6 +579,9 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             writeStatusFile("auth-failed", 0, last)
             Result.failure()
         } catch (e: Throwable) {
+            if (e is CancellationException) throw e
+            historySlice?.let { HistoryBackfillStore.failSlice(ctx, it, metricError(e)) }
+            metrics.failPending(metricError(e))
             // 环境问题（夜里掉网 / DNS 不解析 / 超时）不算失败：不累加 fails、不发通知、等下个周期。
             // 2026-10-29 实机：23:57→05:28 连续 5 轮 DNS 失败曾把 fails 顶到 5 并报警，纯噪音。
             if (NetFailure.isTransient(e)) {
@@ -552,20 +590,21 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                 SyncHistory.add(ctx, "net_wait", 0, 0, why)
                 Prefs.setStatus(ctx, "net: $why")
                 writeStatusFile("net-wait", 0, last)
-                return Result.success()
+                return if (historySlice == null && runAttemptCount < 2 && !Prefs.autoSyncPaused(ctx)) Result.retry() else Result.success()
             }
             Log.w(TAG, "同步失败", e)
             AppLog.log(ctx, "sync", "异常：${e.message}")
             SyncHistory.add(ctx, "error", 0, 0, "", e.message ?: "")
             Prefs.setStatus(ctx, "error: ${e.message}")
+            val result = if (historySlice != null) Result.failure() else retryOrFail(e.message ?: e.toString())
             writeStatusFile("error: ${e.message}", 0, last)
-            retryOrFail(e.message ?: e.toString())
+            result
         }
     }
 
     /** 健康时不挂告警：清掉旧通知 */
     private fun clearNotification() {
-        runCatching {
+        syncCatching {
             applicationContext.getSystemService(NotificationManager::class.java)
                 ?.cancel(NOTIF_ID)
         }
@@ -573,7 +612,7 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
 
     /**
      * 把云端的 睡眠 / 血氧 / 步数缺口 也搬进 HC。
-     * 步数只补"HC 当天为 0"的日子 —— 平时小米运动健康自己会写，避免重复计入。
+     * 步数和距离按原始来源判断，默认不与其它来源混写；自有记录允许继续幂等更新。
      */
     private suspend fun syncOtherTypes(
         client: HealthConnectClient,
@@ -582,14 +621,17 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
         to: Long,
         forceGap: Boolean = false,
         gapDays: Int = DAYS,
-        seen: MutableMap<String, Long>? = null
+        seen: MutableMap<String, Long>? = null,
+        observation: SleepObservation? = null,
+        zoneOverride: ZoneId? = null
     ): String {
-        val zone = java.time.ZoneId.systemDefault()
+        val zone = zoneOverride ?: java.time.ZoneId.systemDefault()
         var msg = ""
         // 睡眠
-        runCatching {
+        syncCatching {
             val raw = CloudApi.fetchValues(session, "sleep", from, to)
             track(seen, "sleep", raw)
+            metrics.observe("sleep", raw.size, raw.maxOfOrNull { it.first } ?: 0L)
             val sessions = raw.mapNotNull { (_, v) ->
                 val bed = v.optLong("bedtime", 0)
                 val wake = v.optLong("device_wake_up_time", 0).takeIf { it > 0 }
@@ -602,9 +644,11 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                     )
                 } else null
             }
+            observation?.let { it.observed = true; it.dates = sessions.map { s -> SleepMerge.wakeDate(s.end, zone) }.toSet() }
             val n = HcWriter.reconcileSleep(client, sessions, zone, applicationContext.packageName)
+            metrics.finish("sleep", n.inserted, n.skippedForeign + n.unchanged, if (sessions.isEmpty()) "no_valid_samples" else if (n.skippedForeign + n.unchanged > 0) "already_present" else "")
             // 夜间呼吸率与 HRV：HC 有对应 record 类型，小米云端也有值，以前没写
-            runCatching {
+            syncCatching {
                 val rr = raw.mapNotNull { (_, v) ->
                     val t = v.optLong("device_wake_up_time", 0).takeIf { it > 0 }
                         ?: v.optLong("bedtime", 0)
@@ -618,60 +662,53 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                         ?: v.optDouble("hrv_median", 0.0)
                     if (t > 0 && h > 0) t to h else null
                 }
-                val nrr = HcWriter.insertRespiratoryRate(client, rr, zone)
-                val nh = HcWriter.insertHrv(client, hrv, zone)
-                if (nrr > 0) msg += "respRate=$nrr "
-                if (nh > 0) msg += "hrv=$nh "
-            }.onFailure { msg += "sleepExtrasErr=${it.message?.take(40)} " }
+                metrics.observe("respiratory_rate", rr.size, rr.maxOfOrNull { it.first } ?: 0L)
+                syncCatching {
+                    val nrr = HcWriter.insertRespiratoryRate(client, rr, zone)
+                    metrics.finish("respiratory_rate", nrr, (rr.size - nrr).coerceAtLeast(0), if (rr.isEmpty()) "no_valid_samples" else if (nrr < rr.size) "already_present" else "")
+                    if (nrr > 0) msg += "respRate=$nrr "
+                }.onFailure { metrics.fail("respiratory_rate", metricError(it)); msg += "respRateErr=${metricError(it)} " }
+                metrics.observe("hrv", hrv.size, hrv.maxOfOrNull { it.first } ?: 0L)
+                syncCatching {
+                    val nh = HcWriter.insertHrv(client, hrv, zone)
+                    metrics.finish("hrv", nh, (hrv.size - nh).coerceAtLeast(0), if (hrv.isEmpty()) "no_valid_samples" else if (nh < hrv.size) "already_present" else "")
+                    if (nh > 0) msg += "hrv=$nh "
+                }.onFailure { metrics.fail("hrv", metricError(it)); msg += "hrvErr=${metricError(it)} " }
+            }.onFailure { metrics.fail("respiratory_rate", metricError(it)); metrics.fail("hrv", metricError(it)); msg += "sleepExtrasErr=${metricError(it)} " }
             if (n.inserted > 0 || n.deleted > 0 || n.skippedForeign > 0 || n.rewriteStages > 0) {
                 msg += "sleep=+${n.inserted}/-${n.deleted}" +
                     (if (n.rewriteStages > 0) "(补分期${n.rewriteStages})" else "") +
                     (if (n.skippedForeign > 0) "(小米已有${n.skippedForeign})" else "") + " "
-            }        }.onFailure { if (msg.length < 100) msg += "sleepErr=${it.message?.take(40)} " }
+            }        }.onFailure { metrics.fail("sleep", metricError(it)); if (msg.length < 100) msg += "sleepErr=${metricError(it)} " }
         // 血氧
-        runCatching {
+        syncCatching {
             val raw = CloudApi.fetchValues(session, "spo2", from, to)
             track(seen, "spo2", raw)
+            metrics.observe("spo2", raw.size, raw.maxOfOrNull { it.first } ?: 0L)
             val samples = raw.mapNotNull { (t, v) ->
                 val pct = v.optDouble("spo2", -1.0)
                 if (pct in 50.0..100.0) t to pct else null
             }
-            val n = HcWriter.insertSpo2(client, samples, zone)
+            val n = HcWriter.insertSpo2(client, samples, zone, applicationContext.packageName)
+            metrics.finish("spo2", n, reason = if (samples.isEmpty()) "no_valid_samples" else if (n == 0) "already_present" else "")
             if (n > 0) msg += "spo2=$n "
-        }.onFailure { if (msg.length < 100) msg += "spo2Err=${it.message?.take(40)} " }
-        // 步数缺口
-        runCatching {
-            val raw = CloudApi.fetchValues(session, "steps", from, to)
+        }.onFailure { metrics.fail("spo2", metricError(it)); if (msg.length < 100) msg += "spo2Err=${metricError(it)} " }
+        // 步数与距离独立判来源，避免距离权限影响步数；只向自己的来源幂等写入。
+        syncCatching {
+            val activityFrom = ActivityOriginPolicy.hourStart(from)
+            val activityTo = minOf(ActivityOriginPolicy.hourEnd(to), System.currentTimeMillis() / 1000)
+            val raw = CloudApi.fetchValues(session, "steps", activityFrom, activityTo)
             track(seen, "steps", raw)
-            val byDay = raw.groupBy {
-                java.time.LocalDate.ofInstant(java.time.Instant.ofEpochSecond(it.first), zone)
+            for (key in listOf("steps", "distance")) {
+                val positive = raw.filter { (_, v) -> if (key == "steps") v.optLong("steps", 0) > 0 else v.optDouble("distance", 0.0) > 0 }
+                metrics.observe(key, positive.size, positive.maxOfOrNull { it.first } ?: 0L)
+                syncCatching { syncActivityMetric(client, positive, zone, key, activityTo) }
+                    .onSuccess { if (it > 0) msg += "$key=$it " }
+                    .onFailure { metrics.fail(key, metricError(it)); if (msg.length < 100) msg += "${key}Err=${metricError(it)} " }
             }
-            val hourly = ArrayList<Triple<Long, Long, Double>>()
-            for ((day, items) in byDay) {
-                val s = day.atStartOfDay(zone).toInstant()
-                val e = day.plusDays(1).atStartOfDay(zone).toInstant()
-                val hcSteps = client.aggregate(
-                    androidx.health.connect.client.request.AggregateRequest(
-                        setOf(androidx.health.connect.client.records.StepsRecord.COUNT_TOTAL),
-                        androidx.health.connect.client.time.TimeRangeFilter.between(s, e)
-                    )
-                ).get(androidx.health.connect.client.records.StepsRecord.COUNT_TOTAL) ?: 0L
-                if (hcSteps > 0) continue
-                val perHour = HashMap<Long, Pair<Long, Double>>()
-                for ((t, v) in items) {
-                    val h = t / 3600 * 3600
-                    val st = v.optLong("steps", 0)
-                    val dm = v.optDouble("distance", 0.0)
-                    val cur = perHour[h] ?: (0L to 0.0)
-                    perHour[h] = (cur.first + st) to (cur.second + dm)
-                }
-                for ((h, pair) in perHour) if (pair.first > 0) hourly.add(Triple(h, pair.first, pair.second))
-            }
-            val n = HcWriter.insertSteps(client, hourly, zone)
-            if (n > 0) msg += "stepsGapFill=$n "
-        }.onFailure { if (msg.length < 100) msg += "stepsErr=${it.message?.take(40)} " }
+        }.onFailure { metrics.fail("steps", metricError(it)); metrics.fail("distance", metricError(it)); if (msg.length < 100) msg += "stepsErr=${metricError(it)} " }
         // 体重（小米 app 不往 HC 写体重，云端有体称记录；同 ts 已有的跳过）
-        runCatching {
+        syncCatching {
             val raw = CloudApi.fetchValues(session, "weight", from, to)
             track(seen, "weight", raw)
             val samples = raw.mapNotNull { (t, v) ->
@@ -680,32 +717,46 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                         .takeIf { it > 0 } ?: 0.0
                 if (kg in 20.0..300.0) t to kg else null
             }
-            val n = HcWriter.insertWeights(client, samples, zone)
-            msg += "weight=$n/${samples.size} "
+            metrics.observe("weight", samples.size, samples.maxOfOrNull { it.first } ?: 0L)
+            syncCatching {
+                val n = HcWriter.insertWeights(client, samples, zone)
+                metrics.finish("weight", n, (samples.size - n).coerceAtLeast(0), if (samples.isEmpty()) "no_valid_samples" else if (n < samples.size) "already_present" else "")
+                msg += "weight=$n/${samples.size} "
+            }.onFailure { metrics.fail("weight", metricError(it)); msg += "weightErr=${metricError(it)} " }
             val fat = raw.mapNotNull { (t, v) ->
                 val pct = v.optDouble("body_fat_rate", 0.0)
                 if (pct in 1.0..70.0) t to pct else null
             }
-            val nf = HcWriter.insertBodyFat(client, fat, zone)
-            msg += "bodyFat=$nf/${fat.size} "
-            val ex = HcWriter.insertBodyExtras(client, raw.mapNotNull { (t, v) ->
+            metrics.observe("body_fat", fat.size, fat.maxOfOrNull { it.first } ?: 0L)
+            syncCatching {
+                val nf = HcWriter.insertBodyFat(client, fat, zone)
+                metrics.finish("body_fat", nf, (fat.size - nf).coerceAtLeast(0), if (fat.isEmpty()) "no_valid_samples" else if (nf < fat.size) "already_present" else "")
+                msg += "bodyFat=$nf/${fat.size} "
+            }.onFailure { metrics.fail("body_fat", metricError(it)); msg += "bodyFatErr=${metricError(it)} " }
+            val extras = raw.map { (t, v) ->
                 fun pos(k: String) = v.optDouble(k, 0.0).takeIf { it > 0 }
-                HcWriter.BodyExtra(
-                    t = t, basalKcalPerDay = pos("basal_metabolism"), boneKg = pos("bone_mass"),
-                    leanKg = pos("fat_free_body"), waterKg = pos("body_moisture_mass"),
-                    heightM = Prefs.heightM(applicationContext)
-                )
-            }, zone)
-            if (ex.values.any { it > 0 }) msg += "bodyExtras=${ex.filterValues { it > 0 }} "
-        }.onFailure { msg += "weightErr=${it.message?.take(60)} " }
+                HcWriter.BodyExtra(t, pos("basal_metabolism"), pos("bone_mass"),
+                    pos("fat_free_body"), pos("body_moisture_mass"), Prefs.heightM(applicationContext))
+            }.filter { it.basalKcalPerDay != null || it.boneKg != null || it.leanKg != null || it.waterKg != null || it.heightM != null }
+            metrics.observe("body_extras", extras.size, extras.maxOfOrNull { it.t } ?: 0L)
+            syncCatching {
+                val ex = HcWriter.insertBodyExtras(client, extras, zone)
+                val accepted = ex.values.filter { it > 0 }.sum()
+                metrics.finish("body_extras", accepted, reason = if (extras.isEmpty()) "no_valid_samples" else if (accepted == 0) "already_present" else "")
+                if (ex.values.any { it < 0 }) { metrics.fail("body_extras", "unexpected"); msg += "bodyExtrasErr " }
+                if (accepted > 0) msg += "bodyExtras=$accepted "
+            }.onFailure { metrics.fail("body_extras", metricError(it)); msg += "bodyExtrasErr=${metricError(it)} " }
+        }.onFailure { metrics.fail("weight", metricError(it)); metrics.fail("body_fat", metricError(it)); metrics.fail("body_extras", metricError(it)); msg += "weightErr=${metricError(it)} " }
         // 活动卡路里缺口（云 calories = 活动消耗；同样只补"HC 当天为 0"的日子，避免与小米重复计入）
-        runCatching {
+        syncCatching {
             val raw = CloudApi.fetchValues(session, "calories", from, to)
             track(seen, "calories", raw)
+            metrics.observe("active_calories", raw.size, raw.maxOfOrNull { it.first } ?: 0L)
             val byDay = raw.groupBy {
                 java.time.LocalDate.ofInstant(java.time.Instant.ofEpochSecond(it.first), zone)
             }
             val hourly = ArrayList<Pair<Long, Double>>()
+            var skippedKcal = 0
             for ((day, items) in byDay) {
                 val s0 = day.atStartOfDay(zone).toInstant()
                 val e0 = day.plusDays(1).atStartOfDay(zone).toInstant()
@@ -716,7 +767,7 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                     )
                 ).get(androidx.health.connect.client.records.ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL)
                     ?.inKilocalories ?: 0.0
-                if (have > 0.5) continue
+                if (have > 0.5) { skippedKcal += items.size; continue }
                 val perHour = HashMap<Long, Double>()
                 for ((t, v) in items) {
                     val h = t / 3600 * 3600
@@ -726,16 +777,86 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                 for ((h, kcal) in perHour) hourly.add(h to kcal)
             }
             val n = HcWriter.insertActiveCalories(client, hourly, zone)
+            metrics.finish("active_calories", n, skippedKcal, if (skippedKcal > 0) "already_present" else if (hourly.isEmpty()) "no_valid_samples" else "")
             if (n > 0) msg += "activeKcalGapFill=$n "
-        }.onFailure { if (msg.length < 100) msg += "activeKcalErr=${it.message?.take(40)} " }
-        // 反方向：把 HC 独有（云端没有）的 workout / weight 推给 NAS
-        runCatching { HcPusher.push(applicationContext, 30) }
-            .onSuccess { (n, note) -> if (n > 0) msg += "push=$n " else if (note.startsWith("推送失败")) msg += "pushErr " }
-            .onFailure { if (msg.length < 100) msg += "pushErr=${it.message?.take(40)} " }
+        }.onFailure { metrics.fail("active_calories", metricError(it)); if (msg.length < 100) msg += "activeKcalErr=${metricError(it)} " }
         // 睡眠空夜体检（不分来源：小米那份被删了也能自愈，详见 fillSleepGaps）
-        runCatching { fillSleepGaps(client, session, forceGap, gapDays) }.onSuccess { if (it.isNotEmpty()) msg += "$it " }
-            .onFailure { if (msg.length < 100) msg += "sleepGapErr=${it.message?.take(40)} " }
+        if (observation == null) syncCatching { fillSleepGaps(client, session, forceGap, gapDays) }.onSuccess { if (it.isNotEmpty()) msg += "$it " }
+            .onFailure { metrics.fail("sleep", metricError(it)); if (msg.length < 100) msg += "sleepGapErr=${metricError(it)} " }
         return msg.trim()
+    }
+
+    private class SleepObservation(var observed: Boolean = false, var dates: Set<LocalDate> = emptySet())
+
+    private fun metricError(error: Throwable): String = when {
+        error is CloudApi.AuthException -> "auth"
+        error is SecurityException -> "permission"
+        NetFailure.isTransient(error) -> "network"
+        else -> "unexpected"
+    }
+
+    private data class ActivityOrigin(val from: Instant, val to: Instant, val pkg: String, val clientId: String?, val version: Long, val value: Double)
+
+    private suspend fun syncActivityMetric(
+        client: HealthConnectClient, raw: List<Pair<Long, JSONObject>>, zone: ZoneId, key: String, observedThrough: Long
+    ): Int {
+        val ctx = applicationContext
+        val preferred = Prefs.preferXiaomiCloudSteps(ctx)
+        if (raw.isEmpty()) { metrics.finish(key, reason = "no_valid_samples"); return 0 }
+        val byDay = raw.groupBy { LocalDate.ofInstant(Instant.ofEpochSecond(it.first), zone) }
+        val start = byDay.keys.minOrNull()!!.atStartOfDay(zone).toInstant()
+        val end = byDay.keys.maxOrNull()!!.plusDays(1).atStartOfDay(zone).toInstant()
+        if (start.epochSecond < System.currentTimeMillis() / 1000 - 30L * 86400) {
+            val granted = client.permissionController.getGrantedPermissions()
+            if (HcPermissions.HISTORY !in granted) { metrics.fail(key, "source_read_incomplete"); return 0 }
+        }
+        val cap = 50000
+        val existing = if (key == "steps") {
+            val records = HcQuery.readAll<StepsRecord>(client, start, end, cap)
+            if (records.size >= cap) { metrics.fail(key, "source_read_incomplete"); return 0 }
+            records.filter { it.count > 0 }.map { ActivityOrigin(it.startTime, it.endTime, it.metadata.dataOrigin.packageName, it.metadata.clientRecordId, it.metadata.clientRecordVersion, it.count.toDouble()) }
+        } else {
+            val records = HcQuery.readAll<DistanceRecord>(client, start, end, cap)
+            if (records.size >= cap) { metrics.fail(key, "source_read_incomplete"); return 0 }
+            records.filter { it.distance.inMeters > 0 }.map { ActivityOrigin(it.startTime, it.endTime, it.metadata.dataOrigin.packageName, it.metadata.clientRecordId, it.metadata.clientRecordVersion, it.distance.inMeters) }
+        }
+        val hourly = ArrayList<Triple<Long, Long, Double>>()
+        var skipped = 0
+        var reason = ""
+        for ((day, items) in byDay) {
+            val ds = day.atStartOfDay(zone).toInstant()
+            val de = day.plusDays(1).atStartOfDay(zone).toInstant()
+            val origins = existing.asSequence().filter { it.to > ds && it.from < de }.map {
+                // Preserve any own records from earlier builds without the correct stable client ID.
+                if (it.pkg == ctx.packageName && !ActivityOriginPolicy.recognizedId(it.clientId, key, it.from.epochSecond))
+                    "id.harness.hcbridge" else it.pkg
+            }.toSet()
+            val decision = ActivityOriginPolicy.assess(origins, ctx.packageName, preferred)
+            metrics.activityDay(key, decision, preferred)
+            if (decision.reason.isNotEmpty()) reason = decision.reason
+            if (!decision.write) { skipped += items.size; continue }
+            val buckets = items.groupBy { ActivityOriginPolicy.hourStart(it.first) }
+            for ((hour, samples) in buckets) {
+                val steps = if (key == "steps") samples.sumOf { it.second.optLong("steps", 0).coerceAtLeast(0) } else 0L
+                val meters = if (key == "distance") samples.sumOf { it.second.optDouble("distance", 0.0).coerceAtLeast(0.0) } else 0.0
+                if (hour < observedThrough && (steps > 0 || meters > 0)) {
+                    val previous = existing.filter { it.pkg == ctx.packageName && it.from.epochSecond == hour && ActivityOriginPolicy.recognizedId(it.clientId, key, hour) }
+                    val value = if (key == "steps") steps.toDouble() else meters
+                    if (previous.size == 1 && previous.first().value == value && previous.first().to.epochSecond == minOf(hour + 3600, observedThrough)) {
+                        skipped += samples.size
+                        if (reason.isEmpty()) reason = "already_present"
+                    } else hourly += Triple(hour, steps, meters)
+                }
+            }
+        }
+        if (hourly.isEmpty()) { metrics.finish(key, skipped = skipped, reason = reason); return 0 }
+        val maxOwnVersion = existing.filter { it.pkg == ctx.packageName }.maxOfOrNull { it.version } ?: 0L
+        val version = ActivityOriginPolicy.nextVersion(maxOwnVersion)
+        val stepCount = HcWriter.insertSteps(client, hourly, zone, version, observedThrough)
+        // The writer returns step records only; a distance-only successful call accepted all positive buckets.
+        val accepted = if (key == "steps") stepCount else hourly.size
+        metrics.finish(key, accepted, skipped, reason)
+        return accepted
     }
 
     /**
@@ -754,13 +875,12 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
      *
      * 1. 用这一轮拉回的时间戳 + HC 里“昨晚有没有睡眠”判上游是否卡住（[UpstreamFreshness]）；
      * 2. 卡住了就静默催它（[UpstreamKick]：bind 它的设备服务 / 发屏幕变化广播），记下每招成没成；
-     * 3. 等一会儿再补拉一遍云端（手环→云 要时间）—— 数据一到就落 HC，不需要人干预；
+     * 3. 结束本轮，安排延迟的完整云端重查（包含心率），不阻塞等待上游上传；
      * 4. 判定 + 催的结果写进状态文件（`upstream` 字段）与 app 日志；6 小时一次上限发通知，
      *    通知点一下直接开小米运动健康，带一个「唤醒」按钮（催不了就让人一指点开）。
      */
     private suspend fun upstreamPass(
         client: HealthConnectClient,
-        session: CloudApi.Session,
         seen: Map<String, Long>,
         force: Boolean
     ): String {
@@ -771,7 +891,7 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
         val today = java.time.LocalDate.now(zone)
 
         // 昨晚在不在库里：只扫最近 3 天（便宜）；读不到就当作“有”，宁可不催也不误催
-        val covered = runCatching {
+        val covered = syncCatching {
             HcWriter.sleepingSessions(client, nowS - 3 * 86400, nowS)
                 .any { SleepMerge.wakeDate(it.end, zone) == today }
         }.getOrDefault(true)
@@ -779,7 +899,7 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
         val probe = UpstreamFreshness.Probe(
             nowS = nowS,
             hour = hour,
-            lastHrTs = seen["heart_rate"] ?: Prefs.lastTs(ctx),
+            lastHrTs = seen["heart_rate"]?.takeIf { it > 0 } ?: Prefs.lastTs(ctx),
             lastStepsTs = seen["steps"] ?: 0L,
             lastSpo2Ts = seen["spo2"] ?: 0L,
             lastNightCovered = covered,
@@ -787,49 +907,16 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
         )
         val verdict = UpstreamFreshness.assess(probe, Prefs.lastKickTs(ctx))
 
-        // 云端整段空（小米没上传/夜里掉网）时，先向 NAS 要一份：它自己有一份 1825 天回补。
-        var serverNote = ""
-        if (probe.cloudRows == 0) {
-            serverNote = runCatching {
-                val (n, note) = SecondarySync.pullWindow(ctx, nowS - 3 * 86400, nowS)
-                "server兜底=写$n($note)"
-            }.getOrElse { "server兜底失败:${it.message?.take(48)}" }
-            AppLog.log(ctx, "upstream", "云端整段空 → $serverNote")
-        }
-
+        // 本地版无 NAS 回补；唤醒不占用 Worker 等待上传，稍后完整重查（包含心率）。
         var kickSummary = ""
-        var after = ""
-        var finalVerdict = verdict
         if (verdict.needKick || force) {
             val res = UpstreamKick.kick(ctx)
             kickSummary = res.summary()
             Prefs.setUpstreamKick(ctx, nowS, kickSummary)
-            AppLog.log(ctx, "upstream", "判定：${verdict.note}；已催（$kickSummary）")
-            kotlinx.coroutines.delay(KICK_SETTLE_MS)
-            val seen2 = HashMap<String, Long>()
-            after = runCatching {
-                syncOtherTypes(client, session, nowS - 2 * 86400, nowS, false, DAYS, seen2)
-            }.getOrElse { "补拉失败:${it.message?.take(48)}" }
-            if (after.isNotEmpty()) AppLog.log(ctx, "upstream", "催完补拉：$after")
-            // 重新判一次：催完云端真到了就不再算过期（lastKickTs=刚催过 ⇒ 不会立即再催）
-            val covered2 = runCatching {
-                HcWriter.sleepingSessions(client, nowS - 3 * 86400, nowS)
-                    .any { SleepMerge.wakeDate(it.end, zone) == today }
-            }.getOrDefault(covered)
-            finalVerdict = UpstreamFreshness.assess(
-                probe.copy(
-                    nowS = System.currentTimeMillis() / 1000,
-                    lastNightCovered = covered2,
-                    lastHrTs = maxOf(probe.lastHrTs, seen2["heart_rate"] ?: 0L),
-                    lastStepsTs = maxOf(probe.lastStepsTs, seen2["steps"] ?: 0L),
-                    lastSpo2Ts = maxOf(probe.lastSpo2Ts, seen2["spo2"] ?: 0L),
-                    cloudRows = maxOf(probe.cloudRows, (seen2["rows"] ?: 0L).toInt())
-                ),
-                lastKickTs = nowS
-            )
-            // 过几分钟再补一次：连手环 + 上传往往比 25 秒慢得多
+            AppLog.log(ctx, "upstream", "判定：${verdict.note}；已催（$kickSummary）；等待云端上传，5 分钟后完整补拉")
             retrySoon(ctx, 5)
         }
+        val finalVerdict = if (kickSummary.isNotEmpty()) UpstreamFreshness.assess(probe, nowS) else verdict
 
         val json = JSONObject()
             .put("hour", hour)
@@ -843,8 +930,7 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             .put("kicks_today", Prefs.kicksToday(ctx))
             .put("last_kick_ts", Prefs.lastKickTs(ctx))
         if (kickSummary.isNotEmpty()) json.put("kick", kickSummary)
-        if (after.isNotEmpty()) json.put("after", after)
-        if (serverNote.isNotEmpty()) json.put("server_pull", serverNote)
+        json.put("awaiting_upload", kickSummary.isNotEmpty())
         Prefs.setUpstreamJson(ctx, json.toString())
         upstreamExtra = json
 
@@ -857,8 +943,10 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
 
         return if (kickSummary.isNotEmpty()) {
             "upstream=${finalVerdict.stale.joinToString("/")}(已催;${kickSummary})"
-        } else {
+        } else if (finalVerdict.fresh) {
             "upstream=fresh"
+        } else {
+            "upstream=${finalVerdict.stale.joinToString("/")}(等待上传)"
         }
     }
 
@@ -891,17 +979,12 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
         val body = buildString {
             append("桥已主动催过小米运动健康（")
             append(if (kickSummary.isEmpty()) "无记录" else kickSummary)
-            append("），还是：$what。\n点这里打开小米运动健康（或点「唤醒」再催一次）。")
+            append("），还是：$what。\n点这里打开小米运动健康；也可在 HC Bridge 概览页唤醒。")
         }
         val open = UpstreamKick.miLaunchIntent(ctx)
             ?: android.content.Intent(ctx, MainActivity::class.java)
         val pi = android.app.PendingIntent.getActivity(
             ctx, 2, open,
-            android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT
-        )
-        val wake = android.app.PendingIntent.getBroadcast(
-            ctx, 3,
-            android.content.Intent(ctx, CmdReceiver::class.java).setAction(CmdReceiver.ACTION_KICK),
             android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT
         )
         val builder = android.app.Notification.Builder(ctx, CHANNEL)
@@ -910,9 +993,8 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             .setContentText(body.lineSequence().first())
             .setStyle(android.app.Notification.BigTextStyle().bigText(body))
             .setContentIntent(pi)
-            .addAction(android.app.Notification.Action.Builder(null, "唤醒", wake).build())
             .setAutoCancel(true)
-        runCatching { mgr.notify(NOTIF_ID, builder.build()) }
+        syncCatching { mgr.notify(NOTIF_ID, builder.build()) }
         AppLog.log(ctx, "upstream", "发提醒：$what")
     }
 
@@ -973,16 +1055,8 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             } else null
         }.filter { SleepMerge.wakeDate(it.end, zone) in wanted }
         if (sessions.isEmpty()) {
-            // 小米云那几天也没有 → 向 NAS 要（server 自己拉过 1825 天）
-            val (n, note) = runCatching {
-                SecondarySync.pullWindow(
-                    applicationContext,
-                    todo.first().minusDays(1).atStartOfDay(zone).toEpochSecond(),
-                    minOf(now, todo.last().plusDays(2).atStartOfDay(zone).toEpochSecond())
-                )
-            }.getOrElse { 0 to "失败:${it.message?.take(40)}" }
-            AppLog.log(applicationContext, "sleep-gap", "云端也没有 → server 兜底写 $n：$note")
-            return "sleepGaps=${missing.size}（云端也没有；server写$n）"
+            AppLog.log(applicationContext, "sleep-gap", "小米云无记录；本地版不向第三方查询")
+            return "sleepGaps=${missing.size}（小米云无记录）"
         }
         val res = HcWriter.reconcileSleep(client, sessions, zone, applicationContext.packageName)
         if (wantMeta) Prefs.setSleepMetaVersion(applicationContext, SLEEP_META_V)
@@ -1001,7 +1075,7 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
         if (fails >= 3) {
             notify("HC 心率同步连续失败 $fails 次", msg)
         }
-        return Result.retry()
+        return if (runAttemptCount < 2) Result.retry() else Result.failure()
     }
 
     private fun notify(title: String, body: String, target: Class<*>? = null) {
@@ -1026,13 +1100,31 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             )
             builder.setContentIntent(pi)
         }
-        runCatching { mgr.notify(NOTIF_ID, builder.build()) }
+        syncCatching { mgr.notify(NOTIF_ID, builder.build()) }
     }
 
     /** 把状态写给 Termux/人看（实现搬到 SyncStatus，主/副机共用同一个文件） */
     private fun writeStatusFile(state: String, count: Int, maxT: Long, extra: JSONObject? = null) {
         val merged = extra ?: JSONObject()
         upstreamExtra?.let { merged.put("upstream", it) }
+        merged.put("metrics", metrics.json())
+        HistoryBackfillStore.load(applicationContext)?.let { p ->
+            merged.put("history", JSONObject().put("state", p.status.name).put("done_days", p.doneDays)
+                .put("total_days", p.totalDays).put("start_date", p.startDate.toString())
+                .put("end_date", p.endInclusive.toString()).put("next_date", p.nextDate.toString())
+                .put("reason", p.errorReason))
+        }
+        val ctx = applicationContext
+        val paused = Prefs.autoSyncPaused(ctx)
+        val autoLast = Prefs.lastAutoAttempt(ctx)
+        merged.put("auto_sync_paused", paused)
+        merged.put("last_attempt_ts", runStartedWallTs)
+        merged.put("next_auto_sync_earliest_ts", if (paused || autoLast == 0L) 0L else autoLast + Prefs.interval(ctx) * 60L)
+        if (runStartedMs > 0) {
+            val duration = SystemClock.elapsedRealtime() - runStartedMs
+            merged.put("duration_ms", duration)
+            AppLog.log(applicationContext, "sync", "本轮耗时 ${duration}ms")
+        }
         SyncStatus.write(applicationContext, state, count, maxT, merged)
     }
 }

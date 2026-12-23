@@ -10,6 +10,7 @@ import com.google.android.material.color.DynamicColors
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
+        AppLanguage.restore(this)
         if (Prefs.dynColorOn(this)) {
             DynamicColors.applyToActivitiesIfAvailable(this)
         }

@@ -11,13 +11,20 @@ import android.widget.TextView
  * 否则 HC 会认为「Incorrect health permission state」而拒绝所有读取。
  */
 class RationaleActivity : Activity() {
+    override fun attachBaseContext(newBase: android.content.Context) {
+        AppLanguage.restore(newBase)
+        super.attachBaseContext(AppLanguage.localizedContext(newBase))
+    }
+
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
         val tv = TextView(this)
         tv.setPadding(40, 120, 40, 40)
         tv.textSize = 15f
-        tv.text = "HC Bridge 读取你的健康数据（步数/距离/卡路里/心率/睡眠/血氧/呼吸率/体重），" +
-            "只写成本地 JSON 到 /sdcard/Download/hc-bridge/，供 Termux 侧脚本读取，不上传任何服务器。"
+        tv.text = AppLanguage.t(
+            "Health Bridge 从小米健康云同步健康数据，并读取、写入 Android Health Connect。桥接及诊断在本机运行，不导出或上传健康记录到其他服务器。",
+            "Health Bridge syncs Xiaomi health cloud data and reads/writes Android Health Connect. Bridging and diagnostics run locally; health records are not exported or uploaded to other servers."
+        )
         setContentView(tv)
     }
 }

@@ -6,32 +6,21 @@ import android.content.SharedPreferences
 /** app 侧持久状态：小米账号凭据（会轮换）、最近同步时间、连续失败次数。 */
 object Prefs {
     private const val FILE = "hc_bridge"
-    private const val K_USER = "userId"
-    private const val K_PASS = "passToken"
     private const val K_LAST_TS = "lastTs"
     private const val K_FAILS = "fails"
     private const val K_LAST_STATUS = "lastStatus"
 
     fun get(c: Context): SharedPreferences = c.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
-    fun hasCreds(c: Context): Boolean {
-        val p = get(c)
-        return !p.getString(K_USER, null).isNullOrEmpty() && !p.getString(K_PASS, null).isNullOrEmpty()
-    }
+    fun hasCreds(c: Context): Boolean = creds(c) != null
 
-    fun creds(c: Context): Pair<String, String>? {
-        val p = get(c)
-        val u = p.getString(K_USER, null) ?: return null
-        val t = p.getString(K_PASS, null) ?: return null
-        return if (u.isEmpty() || t.isEmpty()) null else u to t
-    }
+    fun creds(c: Context): Pair<String, String>? = XiaomiCredentials.read(c)
 
     fun saveCreds(c: Context, userId: String, passToken: String) =
-        get(c).edit().putString(K_USER, userId).putString(K_PASS, passToken).apply()
+        XiaomiCredentials.save(c, userId, passToken)
 
-    /** 只更新轮换后的 passToken */
     fun savePassToken(c: Context, passToken: String) =
-        get(c).edit().putString(K_PASS, passToken).apply()
+        XiaomiCredentials.rotate(c, passToken)
 
     fun lastTs(c: Context): Long = get(c).getLong(K_LAST_TS, 0L)
 
@@ -53,10 +42,9 @@ object Prefs {
 
     fun status(c: Context): String = get(c).getString(K_LAST_STATUS, "") ?: ""
 
-    // 本机 MCP 服务器开关（默认关闭 —— 常驻 MCP 由 NAS 上的 docker 提供）
-    private const val K_MCP = "mcpEnabled"
-    fun mcpEnabled(c: Context): Boolean = get(c).getBoolean(K_MCP, false)
-    fun setMcpEnabled(c: Context, on: Boolean) = get(c).edit().putBoolean(K_MCP, on).apply()
+    // Local-only edition: permanently fail closed; never honor old stored settings.
+    fun mcpEnabled(c: Context): Boolean = false
+    fun setMcpEnabled(c: Context, on: Boolean) = Unit
 
     // 调试：允许截屏管理页（默认关闭，避免一次性密钥进入截图/录屏）
     private const val K_ALLOW_SHOT = "adminAllowScreenshot"
@@ -79,42 +67,24 @@ object Prefs {
 
     // 跟随系统 Material You 配色（与 Palette 17 同一套 system_palette）
     private const val K_DYN = "dynColor"
-    fun dynColorOn(c: Context): Boolean = get(c).getBoolean(K_DYN, true)
+    fun dynColorOn(c: Context): Boolean = get(c).getBoolean(K_DYN, false)
     fun setDynColorOn(c: Context, on: Boolean) = get(c).edit().putBoolean(K_DYN, on).apply()
 
-    // 远端健康 MCP（NAS）地址与可选 token
-    private const val K_REMOTE_URL = "remoteUrl"
-    private const val K_REMOTE_TOKEN = "remoteToken"
-    fun remoteUrl(c: Context): String =
-        get(c).getString(K_REMOTE_URL, "https://health.example.com/mcp") ?: "https://health.example.com/mcp"
-    fun setRemoteUrl(c: Context, u: String) = get(c).edit().putString(K_REMOTE_URL, u).apply()
-    fun remoteToken(c: Context): String? {
-        // 只在 Keystore 加密容器里取值；旧明文（SharedPreferences / 文件）一次性迁移后清除
-        Secure.getString(c, K_REMOTE_TOKEN)?.let { if (it.isNotBlank()) return it }
-        val legacy = get(c).getString(K_REMOTE_TOKEN, null)
-        if (!legacy.isNullOrBlank()) {
-            Secure.putString(c, K_REMOTE_TOKEN, legacy)
-            get(c).edit().remove(K_REMOTE_TOKEN).apply()
-            return legacy
-        }
-        for (f in listOf(
-            java.io.File(c.filesDir, "remote-token.txt"),
-            java.io.File("/sdcard/Download/hc-bridge/remote-token.txt"),
-        )) {
-            val v = runCatching { if (f.exists()) f.readText().trim().ifBlank { null } else null }.getOrNull()
-            if (!v.isNullOrBlank()) {
-                Secure.putString(c, K_REMOTE_TOKEN, v)
-                runCatching { f.delete() }
-                return v
-            }
-        }
-        return null
-    }
+    // No NAS endpoint or bearer configuration is supported by this edition.
+    fun remoteUrl(c: Context): String = ""
+    fun setRemoteUrl(c: Context, u: String) = Unit
+    fun remoteToken(c: Context): String? = null
+    fun setRemoteToken(c: Context, t: String?) = Unit
 
-    fun setRemoteToken(c: Context, t: String?) {
-        Secure.putString(c, K_REMOTE_TOKEN, t)
-        get(c).edit().remove(K_REMOTE_TOKEN).apply()   // 明文不留
-    }
+    fun autoSyncPaused(c: Context): Boolean = get(c).getBoolean("auto_sync_paused", false)
+    fun setAutoSyncPaused(c: Context, paused: Boolean) = get(c).edit().putBoolean("auto_sync_paused", paused).apply()
+    fun lastAutoAttempt(c: Context): Long = get(c).getLong("last_auto_attempt", 0L)
+    fun setLastAutoAttempt(c: Context, ts: Long) = get(c).edit().putLong("last_auto_attempt", ts).apply()
+
+    /** Opt-in only: use Xiaomi cloud for steps/distance despite non-Xiaomi activity sources. */
+    fun preferXiaomiCloudSteps(c: Context): Boolean = get(c).getBoolean("prefer_xiaomi_cloud_steps", false)
+    fun setPreferXiaomiCloudSteps(c: Context, on: Boolean) =
+        get(c).edit().putBoolean("prefer_xiaomi_cloud_steps", on).apply()
 
     // 数据页卡片顺序（长按卡片可调）；默认 步数-心率-血氧-睡眠
     private const val K_ORDER = "cardOrder"
@@ -136,9 +106,8 @@ object Prefs {
         get(c).edit().putString(K_ORDER, order.joinToString(",")).apply()
 
     // 设备角色：primary=有小米账号的来源设备（云 → HC）；secondary=只从自建服务拉全量 → HC（如平板）
-    private const val K_ROLE = "role"
-    fun role(c: Context): String = get(c).getString(K_ROLE, "primary") ?: "primary"
-    fun setRole(c: Context, r: String) = get(c).edit().putString(K_ROLE, r).apply()
+    fun role(c: Context): String = "primary"
+    fun setRole(c: Context, r: String) = Unit
 
     // 睡眠空夜体检（扫 HC 最近 N 天，缺的就从云端补；别每 15 分钟都扫）
     private const val K_SLEEP_GAP_TS = "sleepGapCheckedAt"

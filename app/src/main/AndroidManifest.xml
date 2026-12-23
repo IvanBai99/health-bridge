@@ -7,6 +7,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <!-- Health Connect 数据读取权限（每个数据类型单独授权） -->
     <uses-permission android:name="android.permission.health.READ_STEPS" />
@@ -66,8 +67,11 @@
 
     <application
         android:name=".App"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:allowBackup="false"
-        android:label="HC Bridge"
+        android:usesCleartextTraffic="false"
+        android:label="Health Bridge"
         android:supportsRtl="true"
         android:theme="@style/Theme.HCBridge">
 
@@ -82,44 +86,29 @@
         </activity>
 
         <!-- Health Connect 强制要求：权限用途说明入口（缺了它 HC 会拒绝所有读取） -->
-        <!-- 无界面触发入口（Termux / 看门狗用，不弹窗） -->
-        <receiver
-            android:name=".CmdReceiver"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="id.harness.hcbridge.CMD_SYNC" />
-                <action android:name="id.harness.hcbridge.CMD_BOOTSTRAP" />
-                <action android:name="id.harness.hcbridge.CMD_STATUS" />
-            </intent-filter>
-        </receiver>
-
-        <!-- 自带 MCP 服务器（只监听 127.0.0.1:8765） -->
-        <service
-            android:name=".McpService"
-            android:exported="false"
-            android:foregroundServiceType="dataSync" />
 
         <!-- 自愈入口：权限恢复 / 二维码重登（均在 app 内，一次点击） -->
         <activity
             android:name=".FixActivity"
-            android:exported="true"
+            android:exported="false"
             android:label="恢复 HC 权限"
             android:excludeFromRecents="true" />
         <activity
             android:name=".LoginActivity"
-            android:exported="true"
+            android:exported="false"
             android:label="重新登录小米账号"
             android:excludeFromRecents="true" />
+
         <activity
             android:name=".WebLoginActivity"
             android:exported="false"
-            android:label="账号密码登录"
+            android:label="@string/auth_account_login"
             android:excludeFromRecents="true" />
 
         <!-- 开机 / 升级后自愈重排 -->
         <receiver
             android:name=".BootReceiver"
-            android:exported="true">
+            android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
@@ -137,35 +126,6 @@
             </intent-filter>
         </activity>
         <!-- 授权同意页：只由 hcbridge://oauth/consent?req=<id> 深链打开（同意只发生在 app 内） -->
-        <activity
-            android:name=".McpConsentActivity"
-            android:exported="true"
-            android:label="授权请求"
-            android:excludeFromRecents="true">
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data
-                    android:host="oauth"
-                    android:pathPrefix="/consent"
-                    android:scheme="hcbridge" />
-            </intent-filter>
-        </activity>
-
-        <!-- app 内 MCP 管理页（默认）：WebView + 本地共享前端，解锁后才有 JS 桥 -->
-        <activity
-            android:name=".McpWebAdminActivity"
-            android:exported="false"
-            android:label="MCP 管理"
-            android:excludeFromRecents="true" />
-
-        <!-- 原生管理页：隐藏回退（settings.adminUiMode = native 时才进得去） -->
-        <activity
-            android:name=".McpAdminActivity"
-            android:exported="false"
-            android:label="MCP 管理"
-            android:excludeFromRecents="true" />
 
         <activity
             android:name=".MetricDetailActivity"

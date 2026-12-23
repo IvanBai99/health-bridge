@@ -94,6 +94,7 @@ object CloudApi {
 
     private fun once(url: String, method: String = "GET", body: ByteArray? = null,
                      headers: Map<String, String> = emptyMap()): Triple<Int, String, List<String>> {
+        require(id.harness.hcbridge.logic.XiaomiHostPolicy.allows(url)) { "Xiaomi HTTPS endpoint rejected" }
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = method
             connectTimeout = 20000
@@ -141,7 +142,7 @@ object CloudApi {
         if (code != 200) throw AuthException("serviceLogin HTTP $code")
         val data = parseMi(text)
         val rc = data.optInt("code", 0)
-        if (rc != 0) throw AuthException("serviceLogin code=$rc ${data.optString("description")}")
+        if (rc != 0) throw AuthException("serviceLogin code=$rc")
         val newPass = data.optString("passToken").ifEmpty { passToken }
         val uid = data.optString("userId").ifEmpty { userId }
         val ss = data.optString("ssecurity")
@@ -189,13 +190,39 @@ object CloudApi {
 
     /** 下载二维码 PNG 字节 */
     fun downloadQrImage(qrUrl: String): ByteArray {
-        val conn = (URL(qrUrl).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 15000; readTimeout = 20000
-            setRequestProperty("User-Agent", UA)
+        var url = qrUrl
+        repeat(4) {
+            require(id.harness.hcbridge.logic.XiaomiHostPolicy.allows(url)) { "QR endpoint rejected" }
+            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 15000
+                readTimeout = 20000
+                instanceFollowRedirects = false
+                setRequestProperty("User-Agent", UA)
+            }
+            try {
+                val code = conn.responseCode
+                if (code in 300..399) {
+                    val target = conn.getHeaderField("Location") ?: error("QR redirect without target")
+                    url = URL(URL(url), target).toExternalForm()
+                } else {
+                    check(code in 200..299) { "QR image HTTP $code" }
+                    return conn.inputStream.use { input ->
+                        val out = java.io.ByteArrayOutputStream()
+                        val buf = ByteArray(8192)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            check(out.size() + n <= 2 * 1024 * 1024) { "QR response too large" }
+                            out.write(buf, 0, n)
+                        }
+                        out.toByteArray()
+                    }
+                }
+            } finally {
+                conn.disconnect()
+            }
         }
-        val bytes = conn.inputStream.use { it.readBytes() }
-        conn.disconnect()
-        return bytes
+        error("Too many QR redirects")
     }
 
     /** 长轮询等待扫码；返回 (userId, passToken) 或 null（超时） */
@@ -246,8 +273,8 @@ object CloudApi {
             val msg = data.optString("message")
             if (data.optInt("code") in listOf(401, 403, -6, -10001) ||
                 msg.contains("auth", true) || msg.contains("token", true)
-            ) throw AuthException("接口 code=${data.optInt("code")} $msg")
-            throw RuntimeException("接口 code=${data.optInt("code")} $msg")
+            ) throw AuthException("接口 code=${data.optInt("code")}")
+            throw RuntimeException("接口 code=${data.optInt("code")}")
         }
         return data.optJSONObject("result") ?: JSONObject()
     }

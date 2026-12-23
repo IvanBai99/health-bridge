@@ -2,9 +2,12 @@ package id.harness.hcbridge
 
 import android.app.Activity
 import android.content.Intent
+import android.view.WindowManager
+import android.widget.Button
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.CancellationException
 import android.graphics.BitmapFactory
 import android.os.Bundle
-import android.widget.Button
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -23,42 +26,42 @@ class LoginActivity : Activity() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private lateinit var status: TextView
     private lateinit var qrView: ImageView
-    private var awaitingWebLogin = false
+
+    override fun attachBaseContext(newBase: android.content.Context) {
+        AppLanguage.restore(newBase)
+        super.attachBaseContext(AppLanguage.localizedContext(newBase))
+    }
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(32, 96, 32, 32)
         }
         status = TextView(this).apply {
             textSize = 15f
-            text = "正在获取二维码…"
+            text = getString(R.string.auth_qr_loading)
         }
         qrView = ImageView(this)
-        val webLogin = Button(this).apply {
-            text = "账号密码登录（网页）"
-            setOnClickListener {
-                awaitingWebLogin = true
-                startActivity(Intent(this@LoginActivity, WebLoginActivity::class.java))
-            }
-        }
-        root.addView(webLogin)
         root.addView(status)
-        root.addView(qrView)
+        root.addView(Button(this).apply {
+            text = getString(R.string.auth_account_login)
+            setOnClickListener {
+                scope.cancel()
+                startActivity(Intent(this@LoginActivity, WebLoginActivity::class.java))
+                finish()
+            }
+        })
+        root.addView(qrView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        qrView.scaleType = ImageView.ScaleType.FIT_CENTER
         setContentView(root)
         startLogin()
     }
 
-    override fun onResume() {
-        super.onResume()
-        if (awaitingWebLogin) {
-            awaitingWebLogin = false
-            if (Prefs.hasCreds(this)) {
-                status.text = "登录成功，已恢复同步。"
-                qrView.postDelayed({ finish() }, 800)
-            }
-        }
+    override fun onDestroy() {
+        scope.cancel()
+        super.onDestroy()
     }
 
     private fun startLogin() {
@@ -68,22 +71,24 @@ class LoginActivity : Activity() {
                 val bytes = withContext(Dispatchers.IO) { CloudApi.downloadQrImage(qr.qrUrl) }
                 val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
                 qrView.setImageBitmap(bmp)
-                status.text = "用「小米运动健康」或「小米账号」App 扫上面的二维码（${qr.timeoutSec} 秒内）"
+                status.text = getString(R.string.auth_qr_instructions, qr.timeoutSec)
                 val creds = withContext(Dispatchers.IO) { CloudApi.pollQr(qr.lpUrl, qr.timeoutSec) }
                 if (creds == null) {
-                    status.text = "扫码超时。点开这个页面重试即可。"
+                    status.text = getString(R.string.auth_qr_timeout)
                 } else {
                     Prefs.saveCreds(this@LoginActivity, creds.first, creds.second)
                     Prefs.setFails(this@LoginActivity, 0)
                     SyncWorker.schedule(this@LoginActivity)
                     SyncWorker.runNow(this@LoginActivity)
-                    AppLog.log(this@LoginActivity, "login", "登录成功 userId=${creds.first}")
-                    status.text = "登录成功（userId=${creds.first}），已恢复同步。"
+                    AppLog.log(this@LoginActivity, "login", "登录成功，凭据已加密保存")
+                    status.text = getString(R.string.auth_saved)
                     qrView.postDelayed({ finish() }, 2000)
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (t: Throwable) {
-                AppLog.log(this@LoginActivity, "login", "失败：$t")
-                status.text = "失败：$t"
+                AppLog.log(this@LoginActivity, "login", "失败：" + t.javaClass.simpleName)
+                status.text = getString(R.string.auth_save_failed)
             }
         }
     }

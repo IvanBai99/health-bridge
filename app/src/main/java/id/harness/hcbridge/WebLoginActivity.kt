@@ -2,123 +2,170 @@ package id.harness.hcbridge
 
 import android.app.Activity
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
-import android.view.ViewGroup
+import android.view.WindowManager
 import android.webkit.CookieManager
-import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.webkit.WebResourceError
+import android.webkit.WebChromeClient
+import android.webkit.SslErrorHandler
+import android.net.http.SslError
+import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
-import android.widget.Toast
 import id.harness.hcbridge.logic.LoginCookie
+import id.harness.hcbridge.logic.XiaomiHostPolicy
+import java.io.ByteArrayInputStream
 
-/**
- * 账号密码登录（app 内 WebView）。
- *
- * 为什么不用 Chrome/Custom Tabs：登录后的 `passToken` 是 account.xiaomi.com 的 HttpOnly cookie，
- * 存在浏览器自己的进程里，本 app 读不到；小米健康云这个 sid 也没有可回调的 OAuth code。
- * WebView 跑在本进程，登录成功后可以从 CookieManager 取到这两个 cookie。
- */
+/** The user enters credentials only on Xiaomi's own HTTPS page. No password fields or JS bridge. */
 class WebLoginActivity : Activity() {
-
-    private lateinit var status: TextView
     private lateinit var web: WebView
-    private val poll = Handler(Looper.getMainLooper())
-    private var done = false
+    private lateinit var status: TextView
+    private lateinit var complete: Button
+    private var ready = false
+    private var successful = false
 
-    private val checkCookies = object : Runnable {
-        override fun run() {
-            if (done) return
-            val cookie = CookieManager.getInstance().getCookie(LOGIN_ORIGIN)
-            val creds = LoginCookie.parse(cookie)
-            if (creds != null) {
-                done = true
-                save(creds.first, creds.second)
-            } else {
-                poll.postDelayed(this, 1000)
-            }
-        }
+    override fun attachBaseContext(newBase: android.content.Context) {
+        AppLanguage.restore(newBase)
+        super.attachBaseContext(AppLanguage.localizedContext(newBase))
     }
 
-    override fun onCreate(b: Bundle?) {
-        super.onCreate(b)
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(24, 32, 24, 16)
-        }
-        status = TextView(this).apply {
-            textSize = 14f
-            text = "在下面的页面登录小米账号（账号密码或短信验证码）。登录成功会自动保存并恢复同步。"
-        }
+    override fun onCreate(state: Bundle?) {
+        super.onCreate(state)
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(16, 32, 16, 16) }
+        status = TextView(this).apply { text = getString(R.string.auth_web_instruction); textSize = 14f }
+        complete = Button(this).apply { text = getString(R.string.auth_finish_web); isEnabled = false }
         web = WebView(this)
         root.addView(status)
-        root.addView(web, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        root.addView(web, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        root.addView(complete)
         setContentView(root)
 
+        WebView.setWebContentsDebuggingEnabled(false)
         with(web.settings) {
-            javaScriptEnabled = true
-            domStorageEnabled = true
-            // 小米登录页可能按 UA 识别 WebView；只去掉 "; wv" 标记，不伪装成别的浏览器
-            userAgentString = userAgentString.replace("; wv", "")
+            javaScriptEnabled = true // Official sign-in page needs scripts; no native bridge is installed.
+            domStorageEnabled = true // Some official login flows require origin-local storage; cleared below.
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             allowFileAccess = false
             allowContentAccess = false
+            javaScriptCanOpenWindowsAutomatically = false
             setSupportMultipleWindows(false)
+            safeBrowsingEnabled = true
+            cacheMode = WebSettings.LOAD_NO_CACHE
+            saveFormData = false
+            @Suppress("DEPRECATION")
+            savePassword = false
         }
-        CookieManager.getInstance().setAcceptCookie(true)
-        CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
-
+        web.importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+        val cookies = CookieManager.getInstance()
+        cookies.setAcceptCookie(true)
+        cookies.setAcceptThirdPartyCookies(web, false)
+        web.webChromeClient = WebChromeClient()
         web.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(v: WebView, req: WebResourceRequest): Boolean {
-                val host = req.url.host.orEmpty()
-                val allowed = host.endsWith("xiaomi.com") || host.endsWith("mi.com")
-                if (!allowed) Toast.makeText(this@WebLoginActivity, "已拦截跳转：$host", Toast.LENGTH_SHORT).show()
-                return !allowed
+                val blocked = !XiaomiHostPolicy.allows(req.url.toString())
+                if (blocked && req.isForMainFrame) status.text = getString(R.string.auth_blocked)
+                return blocked
             }
-
+            override fun shouldInterceptRequest(v: WebView, req: WebResourceRequest): WebResourceResponse? {
+                // WebView only reports the initial resource URL, not all redirect hops.
+                // Cookies are also restricted to first-party and TLS errors fail closed by default.
+                if (XiaomiHostPolicy.allows(req.url.toString())) return null
+                return WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden",
+                    mapOf("Cache-Control" to "no-store"), ByteArrayInputStream(ByteArray(0)))
+            }
+            override fun onPageStarted(v: WebView, url: String?, favicon: android.graphics.Bitmap?) {
+                ready = false
+                complete.isEnabled = false
+                if (url == null || !XiaomiHostPolicy.allows(url)) {
+                    v.stopLoading()
+                    v.visibility = android.view.View.INVISIBLE
+                    status.text = getString(R.string.auth_blocked)
+                } else {
+                    v.visibility = android.view.View.VISIBLE
+                }
+            }
             override fun onPageFinished(v: WebView, url: String?) {
-                checkCookies.run()
+                if (url == null || !XiaomiHostPolicy.allows(url)) {
+                    v.stopLoading()
+                    v.visibility = android.view.View.INVISIBLE
+                    complete.isEnabled = false
+                    return
+                }
+                ready = true
+                complete.isEnabled = true
+                status.text = getString(R.string.auth_web_instruction)
             }
-
+            override fun onReceivedSslError(v: WebView, handler: SslErrorHandler, error: SslError) {
+                handler.cancel()
+                ready = false
+                complete.isEnabled = false
+                status.text = getString(R.string.auth_web_error)
+            }
             override fun onReceivedError(v: WebView, req: WebResourceRequest, err: WebResourceError) {
-                status.text = "网络错误：${err.description}（返回可重试）"
+                if (req.isForMainFrame) {
+                    ready = false
+                    complete.isEnabled = false
+                    status.text = getString(R.string.auth_web_error)
+                }
             }
         }
-        web.loadUrl(LOGIN_PAGE)
-        poll.postDelayed(checkCookies, 1000)
+        complete.setOnClickListener {
+            if (!ready || successful || web.url?.let { XiaomiHostPolicy.allows(it) } != true) return@setOnClickListener
+            // The user explicitly requests handoff after completing the official page.
+            val creds = LoginCookie.parse(cookies.getCookie(LOGIN_ORIGIN))
+            if (creds == null) {
+                status.text = getString(R.string.auth_session_missing)
+                return@setOnClickListener
+            }
+            try {
+                Prefs.saveCreds(this, creds.first, creds.second)
+                successful = true
+                complete.isEnabled = false
+                clearWebSession()
+                Prefs.setFails(this, 0)
+                SyncWorker.schedule(this)
+                SyncWorker.runNow(this)
+                status.text = getString(R.string.auth_saved)
+                status.postDelayed({ if (!isFinishing) finish() }, 1000)
+            } catch (_: Exception) {
+                status.text = getString(R.string.auth_save_failed)
+            }
+        }
+        // A previous abandoned sign-in must not accidentally be reused.
+        cookies.removeAllCookies {
+            cookies.flush()
+            if (!isFinishing && !isDestroyed) {
+                android.webkit.WebStorage.getInstance().deleteAllData()
+                web.clearCache(true)
+                val english = resources.configuration.locales[0].language == "en"
+                web.loadUrl("$LOGIN_ORIGIN/pass/serviceLogin?sid=miothealth&_locale=" + if (english) "en_US" else "zh_CN")
+            }
+        }
     }
 
-    private fun save(userId: String, passToken: String) {
-        Prefs.saveCreds(this, userId, passToken)
-        Prefs.setFails(this, 0)
-        SyncWorker.schedule(this)
-        SyncWorker.runNow(this)
-        AppLog.log(this, "login", "网页登录成功 userId=$userId")
-        // 凭据已进加密存储，清掉 WebView 里的会话副本
-        CookieManager.getInstance().removeAllCookies(null)
-        CookieManager.getInstance().flush()
-        status.text = "登录成功（userId=$userId），已恢复同步。"
-        Toast.makeText(this, "登录成功", Toast.LENGTH_SHORT).show()
-        web.postDelayed({ if (!isFinishing) finish() }, 800)
-    }
-
-    @Suppress("DEPRECATION")
-    override fun onBackPressed() {
-        if (::web.isInitialized && web.canGoBack()) web.goBack() else super.onBackPressed()
+    private fun clearWebSession() {
+        if (::web.isInitialized) {
+            web.stopLoading()
+            web.clearHistory()
+            web.clearFormData()
+            web.clearCache(true)
+        }
+        android.webkit.WebStorage.getInstance().deleteAllData()
+        CookieManager.getInstance().removeAllCookies { CookieManager.getInstance().flush() }
     }
 
     override fun onDestroy() {
-        poll.removeCallbacksAndMessages(null)
+        clearWebSession()
         if (::web.isInitialized) web.destroy()
         super.onDestroy()
     }
 
     companion object {
         private const val LOGIN_ORIGIN = "https://account.xiaomi.com"
-        private const val LOGIN_PAGE = "$LOGIN_ORIGIN/pass/serviceLogin?sid=miothealth&_locale=zh_CN"
     }
 }

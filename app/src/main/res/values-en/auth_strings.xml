@@ -1,0 +1,13 @@
+<resources>
+    <string name="auth_qr_loading">Loading QR code…</string>
+    <string name="auth_qr_instructions">Scan with your own Mi Fitness or Xiaomi Account app within %1$d seconds. Do not share the QR code or sign-in details.</string>
+    <string name="auth_qr_timeout">QR sign-in timed out. Reopen this page or use account sign-in.</string>
+    <string name="auth_account_login">Sign in with password (official Xiaomi page)</string>
+    <string name="auth_web_instruction">Enter your password or verification code only on the official Xiaomi HTTPS page below. Confirm after signing in. Health Bridge does not save your password.</string>
+    <string name="auth_finish_web">Complete sign-in and authorize sync</string>
+    <string name="auth_blocked">Blocked a page outside Xiaomi HTTPS domains.</string>
+    <string name="auth_web_error">Unable to open the official sign-in page. Go back to retry or use the QR code.</string>
+    <string name="auth_session_missing">No sign-in session yet. Complete sign-in on the official page first.</string>
+    <string name="auth_saved">The sign-in session is encrypted and saved. Sync requested.</string>
+    <string name="auth_save_failed">Sign-in or encrypted storage failed. Please try again.</string>
+</resources>
