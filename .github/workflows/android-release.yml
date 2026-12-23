@@ -29,12 +29,10 @@ jobs:
           distribution: temurin
           java-version: '17'
       - name: Install Android tools
-        shell: bash
-        run: |
-          set +o pipefail
-          yes | sdkmanager --licenses >/dev/null
-          set -o pipefail
-          sdkmanager "platforms;android-36" "build-tools;35.0.0"
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;35.0.0'
+          log-accepted-android-sdk-licenses: 'false'
       - name: Build and run JVM tests
         run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleRelease :app:assembleDebugAndroidTest
       - name: Prepare unsigned APK
@@ -93,14 +91,14 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - name: Install signing tools
+      - name: Install verified Android signing tools
         if: steps.signing.outputs.ready == 'true'
         shell: bash
         run: |
-          set +o pipefail
-          yes | sdkmanager --licenses >/dev/null
-          set -o pipefail
-          sdkmanager "build-tools;35.0.0"
+          archive="$RUNNER_TEMP/healthbridge-build-tools.zip"
+          curl --fail --silent --show-error --location --retry 3 https://dl.google.com/android/repository/build-tools_r35_linux.zip --output "$archive"
+          printf '%s  %s\n' 'bd3a4966912eb8b30ed0d00b0cda6b6543b949d5ffe00bea54c04c81e1561d88' "$archive" | sha256sum -c -
+          unzip -q "$archive" -d "$RUNNER_TEMP/healthbridge-build-tools"
       - name: Sign and verify APK
         if: steps.signing.outputs.ready == 'true'
         shell: bash
@@ -118,7 +116,7 @@ jobs:
           printf '%s\n' "$KEYSTORE_PASSWORD" > "$signing/password"
           cd dist
           sha256sum -c Health-Bridge-unsigned.apk.sha256
-          bt="$ANDROID_HOME/build-tools/35.0.0"
+          bt="$RUNNER_TEMP/healthbridge-build-tools/android-15"
           version="$("$bt/aapt" dump badging Health-Bridge-unsigned.apk | sed -n "s/.*versionName='\([^']*\)'.*/\1/p" | head -1)"
           [[ "v$version" == "$EXPECTED_TAG" ]] || { echo "Tag and APK version mismatch"; exit 1; }
           output="Health-Bridge-${version}-release.apk"
