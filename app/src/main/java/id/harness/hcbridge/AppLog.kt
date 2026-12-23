@@ -6,7 +6,7 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * app 内日志（环形缓冲）：面板里直接看，也能通过 MCP `hc_logs` 取。
+ * app 内日志（环形缓冲）：面板里直接看。
  * 只存最近 [MAX] 行，纯文本落在 app 私有 SharedPreferences，不进日志平台、不出设备。
  */
 object AppLog {

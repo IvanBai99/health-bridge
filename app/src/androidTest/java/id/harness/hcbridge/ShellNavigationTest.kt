@@ -16,6 +16,9 @@ class ShellNavigationTest {
 
     @Test
     fun 三个顶级页面都能打开() {
+        val ctx=androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        ctx.getSharedPreferences("setup_flow",android.content.Context.MODE_PRIVATE).edit().putBoolean("seen",true).commit()
+        PresentationPrefs.setMode(ctx,PresentationPrefs.Mode.FULL)
         ActivityScenario.launch(MainActivity::class.java).use {
             onView(withId(R.id.statusChip)).check(matches(isDisplayed()))
 
@@ -23,7 +26,7 @@ class ShellNavigationTest {
             onView(withId(R.id.cardsBox)).check(matches(isDisplayed()))
 
             onView(withId(R.id.nav_settings)).perform(click())
-            onView(withId(R.id.urlInput)).check(matches(isDisplayed()))
+            onView(withId(R.id.settingsBrandIcon)).check(matches(isDisplayed()))
 
             onView(withId(R.id.nav_overview)).perform(click())
             onView(withId(R.id.statusChip)).check(matches(isDisplayed()))

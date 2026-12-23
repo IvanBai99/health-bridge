@@ -4,4 +4,8 @@
      于是长按拖动松手后读不到键 → 顺序静默丢失（拖了但"不生效"）。 -->
 <resources>
     <item name="tag_reorder_key" type="id" />
+    <item name="statusChip" type="id" />
+    <item name="btnSync" type="id" />
+    <item name="cardsBox" type="id" />
+    <item name="settingsBrandIcon" type="id" />
 </resources>

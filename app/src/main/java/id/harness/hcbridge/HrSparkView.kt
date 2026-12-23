@@ -95,16 +95,13 @@ class HrSparkView @JvmOverloads constructor(
         val t0 = src.first().first
         val t1 = src.last().first.coerceAtLeast(t0 + 1)
         val span = (t1 - t0).toDouble()
-        val sumT = HashMap<Int, Long>()
-        val sumB = HashMap<Int, Long>()
-        val cnt = HashMap<Int, Int>()
-        for ((t, b) in src) {
-            val idx = (((t - t0) / span) * target).toInt().coerceIn(0, target - 1)
-            sumT[idx] = (sumT[idx] ?: 0L) + t
-            sumB[idx] = (sumB[idx] ?: 0L) + b
-            cnt[idx] = (cnt[idx] ?: 0) + 1
+        // Pick an actual observation from each bucket, rather than an invented average timestamp/value.
+        val byBucket = LinkedHashMap<Int, Pair<Long,Long>>()
+        for ((t,b) in src) {
+            val idx=(((t-t0)/span)*target).toInt().coerceIn(0,target-1)
+            byBucket[idx]=t to b
         }
-        return sumT.keys.sorted().map { i -> (sumT[i]!! / cnt[i]!!) to (sumB[i]!! / cnt[i]!!) }
+        return byBucket.values.toList()
     }
 
     private fun xOf(i: Int): Float {
@@ -177,28 +174,16 @@ class HrSparkView @JvmOverloads constructor(
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val h = height.toFloat()
-        if (pts.size < 2) return
-
-        val top = plotTop()
-        val path = Path()
-        val area = Path()
-        var areaTopY = h
+        if (pts.isEmpty()) return
+        val top=plotTop()
+        val path=Path()
         pts.forEachIndexed { i, p ->
-            val x = xOf(i)
-            val y = yOf(p.second)
-            if (i == 0) { path.moveTo(x, y); area.moveTo(x, h); area.lineTo(x, y) }
-            else { path.lineTo(x, y); area.lineTo(x, y) }
-            if (i == pts.lastIndex) areaTopY = y
+            val x=xOf(i);val y=yOf(p.second)
+            if(i==0 || p.first-pts[i-1].first>1800) path.moveTo(x,y)
+            else path.lineTo(x,y)
+            canvas.drawCircle(x,y,2.0f,dot)
         }
-        area.lineTo(xOf(pts.lastIndex), areaTopY)
-        area.lineTo(xOf(pts.lastIndex), h)
-        area.close()
-        fill.shader = android.graphics.LinearGradient(0f, 0f, 0f, h.coerceAtLeast(1f),
-            Color.argb(58, Color.red(accent), Color.green(accent), Color.blue(accent)),
-            Color.argb(0, Color.red(accent), Color.green(accent), Color.blue(accent)),
-            android.graphics.Shader.TileMode.CLAMP)
-        canvas.drawPath(area, fill)
-        canvas.drawPath(path, line)
+        canvas.drawPath(path,line)
 
         if (sel in pts.indices && fade > 0.02f) {
             val x = xOf(sel)

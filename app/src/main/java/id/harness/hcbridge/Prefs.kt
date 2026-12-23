@@ -42,16 +42,6 @@ object Prefs {
 
     fun status(c: Context): String = get(c).getString(K_LAST_STATUS, "") ?: ""
 
-    // Local-only edition: permanently fail closed; never honor old stored settings.
-    fun mcpEnabled(c: Context): Boolean = false
-    fun setMcpEnabled(c: Context, on: Boolean) = Unit
-
-    // 调试：允许截屏管理页（默认关闭，避免一次性密钥进入截图/录屏）
-    private const val K_ALLOW_SHOT = "adminAllowScreenshot"
-    fun adminAllowScreenshot(c: Context): Boolean = get(c).getBoolean(K_ALLOW_SHOT, false)
-    fun setAdminAllowScreenshot(c: Context, on: Boolean) =
-        get(c).edit().putBoolean(K_ALLOW_SHOT, on).apply()
-
     // HC 心率覆盖率缓存（coverage 要扫全表，很贵；持久化 + 6h TTL）
     fun coverageCache(c: Context): Triple<Int, Int, Long>? {
         val v = get(c).getString("coverage_hr", null) ?: return null
@@ -69,12 +59,6 @@ object Prefs {
     private const val K_DYN = "dynColor"
     fun dynColorOn(c: Context): Boolean = get(c).getBoolean(K_DYN, false)
     fun setDynColorOn(c: Context, on: Boolean) = get(c).edit().putBoolean(K_DYN, on).apply()
-
-    // No NAS endpoint or bearer configuration is supported by this edition.
-    fun remoteUrl(c: Context): String = ""
-    fun setRemoteUrl(c: Context, u: String) = Unit
-    fun remoteToken(c: Context): String? = null
-    fun setRemoteToken(c: Context, t: String?) = Unit
 
     fun autoSyncPaused(c: Context): Boolean = get(c).getBoolean("auto_sync_paused", false)
     fun setAutoSyncPaused(c: Context, paused: Boolean) = get(c).edit().putBoolean("auto_sync_paused", paused).apply()
@@ -105,10 +89,6 @@ object Prefs {
     fun setCardOrder(c: Context, order: List<String>) =
         get(c).edit().putString(K_ORDER, order.joinToString(",")).apply()
 
-    // 设备角色：primary=有小米账号的来源设备（云 → HC）；secondary=只从自建服务拉全量 → HC（如平板）
-    fun role(c: Context): String = "primary"
-    fun setRole(c: Context, r: String) = Unit
-
     // 睡眠空夜体检（扫 HC 最近 N 天，缺的就从云端补；别每 15 分钟都扫）
     private const val K_SLEEP_GAP_TS = "sleepGapCheckedAt"
     fun sleepGapCheckedAt(c: Context): Long = get(c).getLong(K_SLEEP_GAP_TS, 0L)
@@ -116,7 +96,7 @@ object Prefs {
 
     // ------------------------------------------------ 上游（小米运动健康）主动同步
     // 「上游卡住了」判定与催它（UpstreamFreshness / UpstreamKick）的状态。
-    // 全部落在这里：面板、MCP、状态文件都从这几项读，不再各自查一遍 HC/云。
+    // 全部落在这里：面板、状态文件都从这几项读，不再各自查一遍 HC/云。
     private const val K_KICK_TS = "lastKickTs"
     private const val K_KICK_N = "kicksToday"
     private const val K_KICK_DAY = "kicksDay"

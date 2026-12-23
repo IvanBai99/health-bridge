@@ -8,7 +8,7 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * 最近 N 次同步结果（环形，默认 10 条）：面板与 MCP `get_sync_history` 共用。
+ * 最近 N 次同步结果（环形，默认 10 条）：面板使用。
  * 记的是"结果"而不是完整日志 —— 一眼看出"哪次成功/失败、原因、写了多少"。
  */
 object SyncHistory {

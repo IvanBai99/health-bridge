@@ -8,20 +8,9 @@ import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
-/**
- * 同步状态：`/sdcard/Download/hc-bridge/app-sync-status.json`（给人/Termux 看）
- * + `filesDir/app-sync-status.json`（app 自己的唯一可信来源）。
- *
- * 副机也必须写：2026-10-18 平板四个 `query_*` 全失败时，因为副机路径不写状态，
- * 外部只能看到一个**过期的主机状态**，查了很久才发现是系统按 UID 拦了联网权限。
- *
- * 为什么 UI 不直接读 /sdcard：scoped storage 下没有存储权限的 app 用裸路径读
- * 共享存储会被拒（Permission denied），旧实现因此永远显示「云端未取到」。
- */
 object SyncStatus {
 
     private const val TAG = "HCBridge"
-    const val REL_DIR = DownloadStore.REL_DIR
     const val FILE_NAME = "app-sync-status.json"
 
     private fun privateFile(ctx: Context) = File(ctx.filesDir, FILE_NAME)
@@ -32,7 +21,6 @@ object SyncStatus {
             .put("count", count)
             .put("max_ts", maxTs)
             .put("last_ts", Prefs.lastTs(ctx))
-            .put("role", Prefs.role(ctx))
             .put("fails", Prefs.fails(ctx))
             .put("at_ts", System.currentTimeMillis() / 1000)
             .put("at", DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
@@ -40,7 +28,6 @@ object SyncStatus {
         extra?.let { for (k in it.keys()) json.put(k, it.get(k)) }
         // 导出版本/构建时间/安装时间（当地时间）：排查时先确认跑的是不是刚构建的包
         runCatching { json.put("app", BuildInfo.statusJson(ctx)) }
-        // 导出文件名（重装后可能变成 `app-sync-status (1).json`）：外面读状态时以这个为准
         val text = json.toString(2)
 
         // 1) app 私有副本：UI 的唯一可靠来源，不受分区存储/MediaStore 影响

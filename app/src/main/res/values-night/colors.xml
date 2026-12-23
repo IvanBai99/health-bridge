@@ -1,22 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- 深色模式（手机上默认跟随系统深色） -->
-    <color name="md_primary">#68E1C3</color>
-    <color name="md_on_primary">#00382C</color>
-    <color name="md_primary_container">#1D5248</color>
-    <color name="md_on_primary_container">#C0F6E6</color>
+    <color name="md_primary">#A2DEAC</color>
+    <color name="md_on_primary">#103B20</color>
+    <color name="md_primary_container">#263F33</color>
+    <color name="md_on_primary_container">#E1F4E4</color>
     <color name="md_secondary">#AFC1D9</color>
     <color name="md_secondary_container">#31455C</color>
     <color name="md_on_secondary_container">#DCE8F9</color>
     <color name="md_tertiary">#C9B9F4</color>
-    <color name="md_surface">#101A23</color>
-    <color name="md_on_surface">#E6EFF4</color>
-    <color name="md_on_surface_variant">#A5B9C5</color>
-    <color name="md_surface_container">#192833</color>
-    <color name="md_surface_container_high">#243744</color>
+    <color name="md_surface">#171B21</color>
+    <color name="md_on_surface">#EFF2F0</color>
+    <color name="md_on_surface_variant">#C0C8C4</color>
+    <color name="md_surface_container">#242A30</color>
+    <color name="md_surface_container_high">#30373D</color>
     <color name="md_surface_variant">#344B5A</color>
     <color name="md_outline">#8099A9</color>
-    <color name="md_outline_variant">#344957</color>
+    <color name="md_outline_variant">#3D484E</color>
     <color name="md_error">#FFB0B9</color>
     <color name="md_on_error">#650B1C</color>
     <color name="md_warning">#FFCA79</color>
@@ -28,5 +28,5 @@
     <color name="md_on_secondary">#1C3146</color>
     <color name="md_error_container">#502732</color>
     <color name="md_on_error_container">#FFD9DF</color>
-    <color name="md_surface_container_highest">#2D4351</color>
+    <color name="md_surface_container_highest">#39434A</color>
 </resources>

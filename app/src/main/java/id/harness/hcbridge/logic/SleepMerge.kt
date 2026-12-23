@@ -22,7 +22,6 @@ import java.time.ZoneId
  *     区间变了（云端修订）→ **删旧写新**，保证同一晚 own 只留一条。
  *  4. 顺带清理：own 里被别的来源覆盖、又不在这批入参里的记录，也删。
  *
- * 副机（secondary）同样走这里：平板没装小米运动健康，foreign 为空 ⇒ 照旧写入。
  */
 object SleepMerge {
 

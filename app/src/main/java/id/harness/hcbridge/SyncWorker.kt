@@ -194,7 +194,7 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
 
         /**
          * 手动「唤醒上游」：不先看判定，立刻催一次小米运动健康 + 补拉云端。
-         * 面板按钮 / 通知里的「唤醒」 / CMD_KICK / MCP `hc_kick` 都走这里。
+         * 面板按钮 / 通知里的「唤醒」 都走这里。
          */
         fun runKick(context: Context) {
             val req = OneTimeWorkRequestBuilder<SyncWorker>()
@@ -1096,7 +1096,7 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
         syncCatching { mgr.notify(NOTIF_ID, builder.build()) }
     }
 
-    /** 把状态写给 Termux/人看（实现搬到 SyncStatus，主/副机共用同一个文件） */
+    /** 更新本地同步状态 */
     private fun writeStatusFile(state: String, count: Int, maxT: Long, extra: JSONObject? = null) {
         val merged = extra ?: JSONObject()
         upstreamExtra?.let { merged.put("upstream", it) }

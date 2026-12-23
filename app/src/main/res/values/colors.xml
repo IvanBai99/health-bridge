@@ -1,22 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- MD3 色谱：以青绿（监护仪脉息）为 seed，浅色模式 -->
-    <color name="md_primary">#007B68</color>
+    <color name="md_primary">#17633D</color>
     <color name="md_on_primary">#FFFFFF</color>
-    <color name="md_primary_container">#C9F5E7</color>
-    <color name="md_on_primary_container">#003A2F</color>
+    <color name="md_primary_container">#D7EED8</color>
+    <color name="md_on_primary_container">#143D24</color>
     <color name="md_secondary">#55667D</color>
     <color name="md_secondary_container">#E0E8F4</color>
     <color name="md_on_secondary_container">#253A50</color>
     <color name="md_tertiary">#7961A7</color>
-    <color name="md_surface">#F3F7F8</color>
-    <color name="md_on_surface">#14232B</color>
-    <color name="md_on_surface_variant">#506370</color>
-    <color name="md_surface_container">#FFFFFF</color>
-    <color name="md_surface_container_high">#E7EFF1</color>
+    <color name="md_surface">#F9F8F4</color>
+    <color name="md_on_surface">#1A241F</color>
+    <color name="md_on_surface_variant">#48554D</color>
+    <color name="md_surface_container">#F1F1EB</color>
+    <color name="md_surface_container_high">#E9ECE5</color>
     <color name="md_surface_variant">#D7E3E7</color>
     <color name="md_outline">#81939D</color>
-    <color name="md_outline_variant">#D7E2E6</color>
+    <color name="md_outline_variant">#DCE3D9</color>
     <color name="md_error">#B7293A</color>
     <color name="md_on_error">#FFFFFF</color>
     <color name="md_warning">#865000</color>
@@ -28,5 +28,5 @@
     <color name="md_on_secondary">#FFFFFF</color>
     <color name="md_error_container">#FFE3E7</color>
     <color name="md_on_error_container">#74172A</color>
-    <color name="md_surface_container_highest">#DDE8ED</color>
+    <color name="md_surface_container_highest">#E0E6DF</color>
 </resources>

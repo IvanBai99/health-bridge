@@ -42,6 +42,12 @@ class HcPermissionsTest {
     }
 
     @Test
+    fun `请求仅覆盖当前桥接的健康类型`() {
+        assertTrue(HcPermissions.used.none { it.endsWith("TOTAL_CALORIES_BURNED") || it.endsWith("READ_EXERCISE") })
+        assertEquals(32, HcPermissions.used.distinct().size)
+    }
+
+    @Test
     fun `描述超长时收口成 等 N 项`() {
         val m = HcPermissions.used.take(7)
         assertTrue(HcPermissions.describe(m, max = 4).endsWith("等 7 项"))

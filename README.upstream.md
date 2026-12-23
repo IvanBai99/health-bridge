@@ -1,3 +1,5 @@
+> Historical upstream documentation, preserved for attribution only. The remote server and MCP features described below have been removed from this fork; use the current README for supported features.
+
 # Xiaomi Health Connect Bridge
 
 **Keep Mi Fitness. Connect your health data to Health Connect and AI.**

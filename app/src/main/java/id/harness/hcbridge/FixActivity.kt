@@ -1,6 +1,6 @@
 package id.harness.hcbridge
 
-import android.app.Activity
+import androidx.appcompat.app.AppCompatActivity
 import android.os.Bundle
 import android.widget.TextView
 
@@ -9,7 +9,7 @@ import android.widget.TextView
  * 由通知点进来（或 `am start` 指定），一次点击就能把 HC 的读/写心率权限重新请求回来，
  * 授予后立刻触发一次同步。
  */
-class FixActivity : Activity() {
+class FixActivity : AppCompatActivity() {
 
     companion object {
         private const val REQ = 4712
@@ -28,10 +28,27 @@ class FixActivity : Activity() {
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
-        tv = TextView(this)
-        tv.setPadding(48, 160, 48, 48)
-        tv.textSize = 15f
-        setContentView(tv)
+        applySystemBarAppearance()
+        val body = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setPadding(dp(24),dp(24),dp(24),dp(24))
+        }
+        body.addView(TextView(this).apply {
+            text = AppLanguage.t("Health Connect 权限", "Health Connect access")
+            setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_HeadlineSmall)
+            setTextColor(m3("colorOnSurface"))
+        })
+        tv = TextView(this).apply {
+            setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodyLarge)
+            setTextColor(m3("colorOnSurfaceVariant"))
+            setPadding(0,dp(16),0,dp(16))
+        }
+        body.addView(tv)
+        body.addView(com.google.android.material.button.MaterialButton(this).apply {
+            text = AppLanguage.t("返回", "Back")
+            setOnClickListener { finish() }
+        })
+        setContentView(body)
         requestMissing()
     }
 
@@ -45,7 +62,7 @@ class FixActivity : Activity() {
             tv.postDelayed({ finish() }, 1200)
             return
         }
-        tv.text = AppLanguage.t("需要恢复 Health Connect 权限（${missing.size} 项：" + id.harness.hcbridge.logic.HcPermissions.describe(missing, 6) + "），请在弹窗里点“允许”。", "Restore ${missing.size} Health Connect permissions. Choose Allow in the permission prompt.")
+        tv.text = AppLanguage.t("在系统授权页面允许读取和写入所选健康数据。", "Allow reading and writing your selected health data in the system prompt.")
         requestPermissions(missing.toTypedArray(), REQ)
     }
 
@@ -62,7 +79,7 @@ class FixActivity : Activity() {
             tv.postDelayed({ finish() }, 1500)
         } else {
             AppLog.log(this, "perm", "仍被拒绝：${missing.joinToString(", ")}")
-            tv.text = AppLanguage.t("还有 ${missing.size} 项被拒绝：${missing.joinToString(", ")}\n可到系统设置 → Health Connect → 应用权限打开。", "${missing.size} permissions denied: ${missing.joinToString(", ")}\nOpen system Settings → Health Connect → App permissions.")
+            tv.text = AppLanguage.t("部分权限尚未授予。可以在系统设置 → Health Connect → 应用权限管理。", "Some permissions are not granted. Manage them in system Settings → Health Connect → App permissions.")
         }
     }
 }
