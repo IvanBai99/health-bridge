@@ -29,15 +29,19 @@ data class Snapshot(
     val hcSamples: Int = 0,
     val hr: List<Pair<Long, Long>> = emptyList(),
     val spo2: List<Double> = emptyList(),
+    val spo2LatestAt: String = "",
     val sleepWeek: List<SleepMath.Seg> = emptyList(),
     val sleepSessions: List<JSONObject> = emptyList(),
     val steps: Long = 0,
     val sleepMin: Double = 0.0,
+    val sleepWakeDate: String = "",
+    val sleepMeasured: Boolean = false,
     val hrAvg: Int? = null,
     val hrMin: Int? = null,
     val hrMax: Int? = null,
     val distanceKm: Double = 0.0,
     val kcal: Double = 0.0,
+    val activeKcal: Double = 0.0,
     val remote: Remote.Check? = null,
     // 体成分（详档）：最近一次测量 + 趋势序列
     val bodyLatest: BodyMath.Point? = null,
@@ -161,12 +165,12 @@ data class Snapshot(
                     val spo2D = async {
                         if (!needExtras) null else runCatching {
                             val q = HcQuery.spo2(client, iso(nowMs - 86400_000L), iso(nowMs), 120)
-                            val arr = q.optJSONArray("samples") ?: return@runCatching emptyList()
-                            val list = ArrayList<Double>()
-                            for (i in 0 until arr.length()) {
-                                arr.optJSONObject(i)?.let { list.add(it.optDouble("percent")) }
-                            }
-                            list
+                            val arr = q.optJSONArray("samples") ?: return@runCatching emptyList<Pair<String, Double>>()
+                            (0 until arr.length()).mapNotNull { i -> arr.optJSONObject(i)?.let {
+                                val at = it.optString("at")
+                                val value = it.optDouble("percent")
+                                if (value.isFinite()) at to value else null
+                            } }.sortedBy { it.first }
                         }.onFailure { android.util.Log.w("HCBridge", "diag: spo2 read failed", it) }
                          .getOrDefault(emptyList())
                     }
@@ -194,8 +198,10 @@ data class Snapshot(
                         if (!needExtras) null else runCatching {
                             val q = HcQuery.sleepStages(client, iso(nowMs - 3 * 86400_000L), iso(nowMs))
                             val arr = q.optJSONArray("sessions") ?: return@runCatching null
-                            val last = (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }.lastOrNull()
+                            val sessions = (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+                            val index = SleepMath.latestMainIndex(sessions.map { SleepMath.NightSession(it.optString("end"), it.optDouble("minutes")) })
                                 ?: return@runCatching null
+                            val last = sessions[index]
                             val byStage = HashMap<Int, Long>()
                             val keys = last.keys()
                             while (keys.hasNext()) {
@@ -206,6 +212,9 @@ data class Snapshot(
                                     "light_minutes" -> StageMath.LIGHT
                                     "rem_minutes" -> StageMath.REM
                                     "awake_minutes" -> StageMath.AWAKE
+                                    "sleeping_minutes" -> StageMath.SLEEPING
+                                    "out_of_bed_minutes" -> StageMath.OUT_OF_BED
+                                    "unknown_minutes" -> StageMath.UNKNOWN
                                     else -> null
                                 } ?: continue
                                 byStage[st] = minutes
@@ -241,18 +250,19 @@ data class Snapshot(
                     val recovery = recD.await()
 
                     val stepsAgg = day?.optLong("steps") ?: 0L
-                    val stepsDirect = runCatching { HcQuery.stepsToday(client) }.getOrDefault(0L)
-                    android.util.Log.i("HCBridge", "diag: steps agg=$stepsAgg direct=$stepsDirect")
+                    val stepsDirect = if (day == null) runCatching { HcQuery.stepsToday(client) }.getOrDefault(0L) else stepsAgg
 
                     var s = base.copy(
                         hr = hr,
-                        steps = maxOf(stepsAgg, stepsDirect),
+                        steps = stepsDirect,
                         hrAvg = day?.opt("heart_rate_avg")?.toString()?.toIntOrNull(),
                         hrMin = day?.opt("heart_rate_min")?.toString()?.toIntOrNull(),
                         hrMax = day?.opt("heart_rate_max")?.toString()?.toIntOrNull(),
                         distanceKm = day?.optDouble("distance_km", 0.0) ?: 0.0,
                         kcal = day?.optDouble("calories_kcal", 0.0) ?: 0.0,
-                        spo2 = spo2,
+                        activeKcal = day?.optDouble("active_kcal", 0.0) ?: 0.0,
+                        spo2 = spo2.map { it.second },
+                        spo2LatestAt = spo2.lastOrNull()?.first.orEmpty(),
                     )
 
                     if (newCov != null) {
@@ -286,11 +296,11 @@ data class Snapshot(
                     if (sleepList != null) {
                         // 同一天可能有多段（夜间 + 午睡）：按区间重叠去重（同源多写会交叉），再交给图表按天分列。
                         // 规则、纵轴映射与 tooltip 文案都在 logic/SleepMath（JVM 单测覆盖）。
-                        var best = 0.0
+                        val mainIndex = SleepMath.latestMainIndex(sleepList.map { SleepMath.NightSession(it.optString("end"), it.optDouble("minutes")) })
+                        val main = mainIndex?.let { sleepList[it] }
+                        val measured = main?.optDouble("asleep_minutes")?.takeIf { it.isFinite() && it >= 0.0 }
                         val raw = ArrayList<SleepMath.Seg>(sleepList.size)
                         for (o in sleepList) {
-                            val m = o.optDouble("minutes")
-                            best = maxOf(best, m)
                             val st = minuteOfDay(o.optString("start"))
                             var en = minuteOfDay(o.optString("end"))
                             if (en <= st) en += 1440
@@ -300,7 +310,9 @@ data class Snapshot(
                         s = s.copy(
                             sleepSessions = sleepList.reversed(),
                             sleepWeek = SleepMath.recent(rows),
-                            sleepMin = best,
+                            sleepMin = measured ?: main?.optDouble("minutes", 0.0) ?: 0.0,
+                            sleepWakeDate = main?.optString("end").orEmpty().take(10),
+                            sleepMeasured = measured != null,
                         )
                     }
                     s

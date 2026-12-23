@@ -6,7 +6,13 @@ An experimental Android bridge that imports supported Xiaomi health-cloud record
 
 > **Acknowledgment:** Health Bridge is a modified **fork** of [OhiyoX/xiaomi-health-connect-bridge](https://github.com/OhiyoX/xiaomi-health-connect-bridge), originally authored by OhiyoX. The changes in this fork build on upstream commit [9738511](https://github.com/OhiyoX/xiaomi-health-connect-bridge/commit/9738511c4869d9a4711ccda64e9b2f619a39795b). The original MIT license and copyright notice are preserved in [LICENSE](LICENSE); third-party protocol references and notices are preserved in [NOTICE.md](NOTICE.md). This is not an official Xiaomi or Google product.
 
-## What's different in 0.9.4
+## What's different in 0.9.5
+
+- Fixed an entire-day activity-source gate: hourly gaps can now sync even if an old bridge has earlier records. With explicit Xiaomi cloud preference, step/distance records may coexist with other sources; overlapping official Mi Fitness and unrecognized same-app records still block their affected hours. Keep Health Bridge above legacy sources in Health Connect's Activity priority. Raw record readers may still see duplicates. No foreign data is deleted.
+- Active calories now use stable per-hour IDs and increasing versions, instead of stopping after the first record of the day. Conservative overlap protection remains.
+- Dashboard steps/distance honor Health Connect aggregate priorities; the sleep card shows the main session of the latest wake date, actual measured sleep when stages are present, and oxygen saturation shows its latest sample time. The activity card labels active rather than total energy.
+
+### 0.9.4 login fix
 
 - Fixed the Xiaomi account login page's loading issue: the official page's essential scripts/styles are served from a dedicated Xiaomi CDN. The new rule allows only verified HTTPS static-resource paths on that exact host for GET/HEAD subrequests; login navigation and credential-host rules remain unchanged. Actual account sign-in still requires device verification.
 

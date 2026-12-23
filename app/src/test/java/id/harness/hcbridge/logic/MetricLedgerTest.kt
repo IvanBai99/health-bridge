@@ -36,4 +36,15 @@ class MetricLedgerTest {
         assertEquals("xiaomi_cloud_preferred", json.getString("mode"))
         assertFalse(json.toString().contains("secret-looking"))
     }
+    @Test fun partialHoursCountEachDateOnceAndExposeCalorieSource() {
+        val ledger = MetricLedger()
+        ledger.observe("active_calories", 10, 2000)
+        ledger.activityDay("active_calories", setOf(ActivityOriginPolicy.Decision.LEGACY, ActivityOriginPolicy.Decision.OTHER, ActivityOriginPolicy.Decision.OWN_ONLY), false)
+        ledger.finish("active_calories", upserted = 2, skipped = 3)
+        val json = ledger.json().getJSONObject("active_calories")
+        assertEquals("partial", json.getString("state"))
+        assertEquals(1, json.getInt("skipped_days"))
+        assertEquals(1, json.getInt("legacy_days"))
+        assertEquals(1, json.getInt("other_days"))
+    }
 }

@@ -17,7 +17,7 @@
   <string name="ui_275f61ac657f">127.0.0.1:8765 · Bearer required</string>
   <string name="ui_2902a33a8f8e">Only sanitized status and permissions; no upload or export.</string>
   <string name="ui_2db18113f4a1">Today</string>
-  <string name="ui_2f2accd91870">Conservative by default. When enabled, write steps and distance alongside other non-Xiaomi sources. Dates with Mi Fitness or legacy bridge records are still skipped. Other apps\' records are never deleted.</string>
+  <string name="ui_2f2accd91870">Conservative hourly gap fill by default. Enable to write steps and distance alongside legacy bridge and other sources. Overlapping Mi Fitness and unidentified own records still block the affected hours. Set Health Bridge above legacy bridges in system activity priority. Other apps\' records are never deleted; raw readers may see duplicates.</string>
   <string name="ui_2fdb9813813f">Generate local diagnostic report</string>
   <string name="ui_376df657e6c7">Trend</string>
   <string name="ui_38108eaa1d32">Refresh</string>

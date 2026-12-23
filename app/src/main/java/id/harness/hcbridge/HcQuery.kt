@@ -24,6 +24,8 @@ import androidx.health.connect.client.request.AggregateRequest
 import androidx.health.connect.client.request.ReadRecordsRequest
 import androidx.health.connect.client.time.TimeRangeFilter
 import id.harness.hcbridge.logic.SleepMerge
+import id.harness.hcbridge.logic.SleepMath
+import id.harness.hcbridge.logic.SleepStages
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
@@ -160,14 +162,20 @@ object HcQuery {
         }
         val kept = if (dedupe) SleepMerge.dedupeOverlaps(sessions) else sessions
         val arr = JSONArray()
+        val rawById = recs.associateBy { it.metadata.id }
         for (s in kept.sortedBy { it.start }) {
             val mins = s.duration / 60.0
+            val record = rawById[s.recordId]
+            val asleep = SleepMath.measuredSleepMinutes(s.start, s.end, record?.stages.orEmpty()
+                .filter { it.stage in setOf(SleepStages.HC_SLEEPING, SleepStages.HC_LIGHT, SleepStages.HC_DEEP, SleepStages.HC_REM) }
+                .map { it.startTime.epochSecond to it.endTime.epochSecond })
             if (!includeNaps && mins < 120) continue
             arr.put(
                 JSONObject()
                     .put("start", TS.format(LocalDateTime.ofInstant(Instant.ofEpochSecond(s.start), zone)))
                     .put("end", TS.format(LocalDateTime.ofInstant(Instant.ofEpochSecond(s.end), zone)))
                     .put("minutes", r1(mins))
+                    .put("asleep_minutes", asleep?.let { r1(it) } ?: JSONObject.NULL)
                     .put("title", s.title)
                     .put("origin", s.origin)
             )
@@ -329,7 +337,7 @@ object HcQuery {
         val (from, to) = range(start, end, 7)
         val recs = readAll<OxygenSaturationRecord>(client, from, to)
         val arr = JSONArray()
-        for (r in recs.takeLast(limit)) {
+        for (r in recs.sortedBy { it.time }.takeLast(limit)) {
             arr.put(
                 JSONObject()
                     .put("at", TS.format(LocalDateTime.ofInstant(r.time, zone)))
@@ -340,12 +348,13 @@ object HcQuery {
         return JSONObject().put("count", arr.length()).put("samples", arr)
     }
 
-    /** 今日步数：直接读 StepsRecord 求和（不依赖 aggregate 的权限组合） */
+    /** Today's steps via Health Connect's user-configured activity source priority. */
     suspend fun stepsToday(client: HealthConnectClient): Long {
         val d = LocalDate.now(zone)
         val s = d.atStartOfDay(zone).toInstant()
         val e = d.plusDays(1).atStartOfDay(zone).toInstant()
-        return dailyStepsAvg(client, s, e)[d]?.first ?: 0L
+        return client.aggregate(AggregateRequest(setOf(StepsRecord.COUNT_TOTAL), TimeRangeFilter.between(s, e)))
+            .get(StepsRecord.COUNT_TOTAL) ?: 0L
     }
 
 
@@ -411,9 +420,8 @@ object HcQuery {
         val (from, to) = range(start, end, 7)
         val recs = readAll<SleepSessionRecord>(client, from.minus(1, ChronoUnit.DAYS), to, cap = 2000)
         // 去重（保留区间最长的那条：通常是小米的原始记录）
-        val bounds = recs.map { it.startTime.epochSecond to it.endTime.epochSecond }
-        val kept = SleepMerge.dedupeOverlaps(bounds.map { SleepMerge.Session(it.first, it.second) })
-        val keptSet = kept.map { it.start to it.end }.toSet()
+        val kept = SleepMerge.dedupeOverlaps(recs.map { SleepMerge.Session(it.startTime.epochSecond, it.endTime.epochSecond, origin = it.metadata.dataOrigin.packageName, recordId = it.metadata.id) })
+        val keptSet = kept.map { it.recordId }.toSet()
 
         // Android Health Connect 的 SleepSessionRecord stage 常量（API 34+）：
         //   0=UNKNOWN 1=AWAKE 2=SLEEPING 3=OUT_OF_BED 4=LIGHT 5=DEEP 6=REM
@@ -424,7 +432,7 @@ object HcQuery {
         for (r in recs) {
             val b = r.startTime.epochSecond
             val e = r.endTime.epochSecond
-            if ((b to e) !in keptSet) continue
+            if (r.metadata.id !in keptSet) continue
             val acc = LinkedHashMap<String, Long>()
             for (st in r.stages) {
                 val mins = (st.endTime.epochSecond - st.startTime.epochSecond) / 60
@@ -553,7 +561,10 @@ object HcQuery {
         // 睡眠：取“与这一天有交集的会话”，**裁到当天**再求和，并按区间去重。
         //   旧写法读 s..e+1day 且直接求和 ⇒ 一晚被算两次（10-19 实测报 650 分钟，实际 291）；
         //   小米自己一晚写多条时还会再翻一倍。现在：归到**起床那天**（与 NAS MCP 口径一致）。
-        val stepsAvg = dailyStepsAvg(client, s, e)[d]
+        val stepsTotal = r.get(StepsRecord.COUNT_TOTAL) ?: 0L
+        val distance = r.get(DistanceRecord.DISTANCE_TOTAL) ?: runCatching {
+            client.aggregate(AggregateRequest(setOf(DistanceRecord.DISTANCE_TOTAL), baseFilter)).get(DistanceRecord.DISTANCE_TOTAL)
+        }.getOrNull()
         val sTs = s.epochSecond
         val eTs = e.epochSecond
         // 读窗口往前放 1 天：HC 的 TimeRangeFilter 不会把「前一天 23:51 开始、今天 07:31 结束」的
@@ -569,9 +580,9 @@ object HcQuery {
         ).sumOf { it.duration / 60.0 }
         return JSONObject()
             .put("date", DS.format(d))
-            // 步数/距离：多来源取平均（不相加），见 dailyStepsAvg
-            .put("steps", stepsAvg?.first ?: 0)
-            .put("distance_km", r1((stepsAvg?.second ?: 0.0) / 1000.0))
+            // Activity aggregate honors the user's Health Connect source priority.
+            .put("steps", stepsTotal)
+            .put("distance_km", r1((distance?.inMeters ?: 0.0) / 1000.0))
             .put("calories_kcal", r.get(TotalCaloriesBurnedRecord.ENERGY_TOTAL)?.let { r1(it.inKilocalories) } ?: 0)
             .put("active_kcal", r.get(ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL)?.let { r1(it.inKilocalories) } ?: 0)
             .put("heart_rate_avg", r.get(HeartRateRecord.BPM_AVG) ?: JSONObject.NULL)
@@ -590,16 +601,13 @@ object HcQuery {
         val days = ArrayList<JSONObject>()
         var d = LocalDate.ofInstant(from, zone)
         val lastDay = LocalDate.ofInstant(to, zone)
-        // 步数/距离：多来源取平均（与 dailySummary 同口径）
-        val stepsAvg = if (metric == "steps" || metric.startsWith("distance"))
-            dailyStepsAvg(client, from, to) else emptyMap()
         while (!d.isAfter(lastDay)) {
             val s = d.atStartOfDay(zone).toInstant()
             val e = d.plusDays(1).atStartOfDay(zone).toInstant()
             val v: Any? = when (metric) {
-                "steps" -> stepsAvg[d]?.first
-                "distance_m" -> stepsAvg[d]?.second?.let { r1(it) }
-                "distance_km" -> stepsAvg[d]?.second?.let { r1(it / 1000.0) }
+                "steps" -> client.aggregate(AggregateRequest(setOf(StepsRecord.COUNT_TOTAL), TimeRangeFilter.between(s, e))).get(StepsRecord.COUNT_TOTAL)
+                "distance_m", "distance_km" -> client.aggregate(AggregateRequest(setOf(DistanceRecord.DISTANCE_TOTAL), TimeRangeFilter.between(s, e)))
+                    .get(DistanceRecord.DISTANCE_TOTAL)?.let { r1(if (metric == "distance_m") it.inMeters else it.inKilometers) }
                 "active_kcal", "total_kcal" -> client.aggregate(
                     AggregateRequest(
                         setOf(

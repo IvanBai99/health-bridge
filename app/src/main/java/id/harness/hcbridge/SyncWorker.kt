@@ -747,38 +747,16 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                 if (accepted > 0) msg += "bodyExtras=$accepted "
             }.onFailure { metrics.fail("body_extras", metricError(it)); msg += "bodyExtrasErr=${metricError(it)} " }
         }.onFailure { metrics.fail("weight", metricError(it)); metrics.fail("body_fat", metricError(it)); metrics.fail("body_extras", metricError(it)); msg += "weightErr=${metricError(it)} " }
-        // 活动卡路里缺口（云 calories = 活动消耗；同样只补"HC 当天为 0"的日子，避免与小米重复计入）
+        // Activity calories: full hour windows and the same per-source, per-hour upsert as steps.
         syncCatching {
-            val raw = CloudApi.fetchValues(session, "calories", from, to)
+            val activityFrom = ActivityOriginPolicy.hourStart(from)
+            val activityTo = minOf(ActivityOriginPolicy.hourEnd(to), System.currentTimeMillis() / 1000)
+            val raw = CloudApi.fetchValues(session, "calories", activityFrom, activityTo)
             track(seen, "calories", raw)
-            metrics.observe("active_calories", raw.size, raw.maxOfOrNull { it.first } ?: 0L)
-            val byDay = raw.groupBy {
-                java.time.LocalDate.ofInstant(java.time.Instant.ofEpochSecond(it.first), zone)
-            }
-            val hourly = ArrayList<Pair<Long, Double>>()
-            var skippedKcal = 0
-            for ((day, items) in byDay) {
-                val s0 = day.atStartOfDay(zone).toInstant()
-                val e0 = day.plusDays(1).atStartOfDay(zone).toInstant()
-                val have = client.aggregate(
-                    androidx.health.connect.client.request.AggregateRequest(
-                        setOf(androidx.health.connect.client.records.ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL),
-                        androidx.health.connect.client.time.TimeRangeFilter.between(s0, e0)
-                    )
-                ).get(androidx.health.connect.client.records.ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL)
-                    ?.inKilocalories ?: 0.0
-                if (have > 0.5) { skippedKcal += items.size; continue }
-                val perHour = HashMap<Long, Double>()
-                for ((t, v) in items) {
-                    val h = t / 3600 * 3600
-                    val kcal = v.optDouble("calories", 0.0)
-                    if (kcal > 0) perHour[h] = (perHour[h] ?: 0.0) + kcal
-                }
-                for ((h, kcal) in perHour) hourly.add(h to kcal)
-            }
-            val n = HcWriter.insertActiveCalories(client, hourly, zone)
-            metrics.finish("active_calories", n, skippedKcal, if (skippedKcal > 0) "already_present" else if (hourly.isEmpty()) "no_valid_samples" else "")
-            if (n > 0) msg += "activeKcalGapFill=$n "
+            val positive = raw.filter { (_, v) -> v.optDouble("calories", 0.0).let { it.isFinite() && it > 0 } }
+            metrics.observe("active_calories", positive.size, positive.maxOfOrNull { it.first } ?: 0L)
+            val n = syncActivityMetric(client, positive, zone, "active_calories", activityTo)
+            if (n > 0) msg += "activeKcal=$n "
         }.onFailure { metrics.fail("active_calories", metricError(it)); if (msg.length < 100) msg += "activeKcalErr=${metricError(it)} " }
         // 睡眠空夜体检（不分来源：小米那份被删了也能自愈，详见 fillSleepGaps）
         if (observation == null) syncCatching { fillSleepGaps(client, session, forceGap, gapDays) }.onSuccess { if (it.isNotEmpty()) msg += "$it " }
@@ -801,60 +779,75 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
         client: HealthConnectClient, raw: List<Pair<Long, JSONObject>>, zone: ZoneId, key: String, observedThrough: Long
     ): Int {
         val ctx = applicationContext
-        val preferred = Prefs.preferXiaomiCloudSteps(ctx)
+        // The existing preference is expressly for steps/distance, not calorie records.
+        val preferred = key != "active_calories" && Prefs.preferXiaomiCloudSteps(ctx)
         if (raw.isEmpty()) { metrics.finish(key, reason = "no_valid_samples"); return 0 }
-        val byDay = raw.groupBy { LocalDate.ofInstant(Instant.ofEpochSecond(it.first), zone) }
-        val start = byDay.keys.minOrNull()!!.atStartOfDay(zone).toInstant()
-        val end = byDay.keys.maxOrNull()!!.plusDays(1).atStartOfDay(zone).toInstant()
+        val buckets = raw.filter { it.first < observedThrough }.groupBy { ActivityOriginPolicy.hourStart(it.first) }
+        if (buckets.isEmpty()) { metrics.finish(key, reason = "no_valid_samples"); return 0 }
+        val start = Instant.ofEpochSecond(buckets.keys.minOrNull()!!)
+        val end = Instant.ofEpochSecond(minOf(buckets.keys.maxOrNull()!! + 3600, observedThrough))
         if (start.epochSecond < System.currentTimeMillis() / 1000 - 30L * 86400) {
             val granted = client.permissionController.getGrantedPermissions()
             if (HcPermissions.HISTORY !in granted) { metrics.fail(key, "source_read_incomplete"); return 0 }
         }
         val cap = 50000
-        val existing = if (key == "steps") {
-            val records = HcQuery.readAll<StepsRecord>(client, start, end, cap)
-            if (records.size >= cap) { metrics.fail(key, "source_read_incomplete"); return 0 }
-            records.filter { it.count > 0 }.map { ActivityOrigin(it.startTime, it.endTime, it.metadata.dataOrigin.packageName, it.metadata.clientRecordId, it.metadata.clientRecordVersion, it.count.toDouble()) }
-        } else {
-            val records = HcQuery.readAll<DistanceRecord>(client, start, end, cap)
-            if (records.size >= cap) { metrics.fail(key, "source_read_incomplete"); return 0 }
-            records.filter { it.distance.inMeters > 0 }.map { ActivityOrigin(it.startTime, it.endTime, it.metadata.dataOrigin.packageName, it.metadata.clientRecordId, it.metadata.clientRecordVersion, it.distance.inMeters) }
+        // Query a full day before the first bucket so earlier-starting legacy daily records are visible.
+        val readStart = start.minusSeconds(86400)
+        val existing = when (key) {
+            "steps" -> {
+                val records = HcQuery.readAll<StepsRecord>(client, readStart, end, cap)
+                if (records.size >= cap) { metrics.fail(key, "source_read_incomplete"); return 0 }
+                records.filter { it.count > 0 }.map { ActivityOrigin(it.startTime, it.endTime, it.metadata.dataOrigin.packageName, it.metadata.clientRecordId, it.metadata.clientRecordVersion, it.count.toDouble()) }
+            }
+            "distance" -> {
+                val records = HcQuery.readAll<DistanceRecord>(client, readStart, end, cap)
+                if (records.size >= cap) { metrics.fail(key, "source_read_incomplete"); return 0 }
+                records.filter { it.distance.inMeters > 0 }.map { ActivityOrigin(it.startTime, it.endTime, it.metadata.dataOrigin.packageName, it.metadata.clientRecordId, it.metadata.clientRecordVersion, it.distance.inMeters) }
+            }
+            "active_calories" -> {
+                val records = HcQuery.readAll<androidx.health.connect.client.records.ActiveCaloriesBurnedRecord>(client, readStart, end, cap)
+                if (records.size >= cap) { metrics.fail(key, "source_read_incomplete"); return 0 }
+                records.filter { it.energy.inKilocalories > 0.0 }.map { ActivityOrigin(it.startTime, it.endTime, it.metadata.dataOrigin.packageName, it.metadata.clientRecordId, it.metadata.clientRecordVersion, it.energy.inKilocalories) }
+            }
+            else -> error("unknown activity metric")
         }
+        val spans = existing.map { ActivityOriginPolicy.OriginSpan(it.from.epochSecond, it.to.epochSecond, it.pkg, it.clientId) }
+        val ownByHour = existing.filter { it.pkg == ctx.packageName && ActivityOriginPolicy.recognizedId(it.clientId, key, it.from.epochSecond) }.groupBy { it.from.epochSecond }
         val hourly = ArrayList<Triple<Long, Long, Double>>()
+        val kcals = ArrayList<Pair<Long, Double>>()
+        val dayDecisions = LinkedHashMap<LocalDate, MutableSet<ActivityOriginPolicy.Decision>>()
         var skipped = 0
         var reason = ""
-        for ((day, items) in byDay) {
-            val ds = day.atStartOfDay(zone).toInstant()
-            val de = day.plusDays(1).atStartOfDay(zone).toInstant()
-            val origins = existing.asSequence().filter { it.to > ds && it.from < de }.map {
-                // Preserve any own records from earlier builds without the correct stable client ID.
-                if (it.pkg == ctx.packageName && !ActivityOriginPolicy.recognizedId(it.clientId, key, it.from.epochSecond))
-                    "id.harness.hcbridge" else it.pkg
-            }.toSet()
-            val decision = ActivityOriginPolicy.assess(origins, ctx.packageName, preferred)
-            metrics.activityDay(key, decision, preferred)
-            if (decision.reason.isNotEmpty()) reason = decision.reason
-            if (!decision.write) { skipped += items.size; continue }
-            val buckets = items.groupBy { ActivityOriginPolicy.hourStart(it.first) }
-            for ((hour, samples) in buckets) {
-                val steps = if (key == "steps") samples.sumOf { it.second.optLong("steps", 0).coerceAtLeast(0) } else 0L
-                val meters = if (key == "distance") samples.sumOf { it.second.optDouble("distance", 0.0).coerceAtLeast(0.0) } else 0.0
-                if (hour < observedThrough && (steps > 0 || meters > 0)) {
-                    val previous = existing.filter { it.pkg == ctx.packageName && it.from.epochSecond == hour && ActivityOriginPolicy.recognizedId(it.clientId, key, hour) }
-                    val value = if (key == "steps") steps.toDouble() else meters
-                    if (previous.size == 1 && previous.first().value == value && previous.first().to.epochSecond == minOf(hour + 3600, observedThrough)) {
-                        skipped += samples.size
-                        if (reason.isEmpty()) reason = "already_present"
-                    } else hourly += Triple(hour, steps, meters)
-                }
+        for ((hour, samples) in buckets.toSortedMap()) {
+            val bucketEnd = minOf(hour + 3600, observedThrough)
+            val decision = ActivityOriginPolicy.assessBucket(spans, hour, bucketEnd, key, ctx.packageName, preferred)
+            dayDecisions.getOrPut(LocalDate.ofInstant(Instant.ofEpochSecond(hour), zone)) { linkedSetOf() }.add(decision)
+            if (!decision.write) { skipped += samples.size; reason = decision.reason; continue }
+            val steps = if (key == "steps") samples.sumOf { it.second.optLong("steps", 0).coerceAtLeast(0) } else 0L
+            val amount = when (key) {
+                "distance" -> samples.sumOf { it.second.optDouble("distance", 0.0).takeIf { v -> v.isFinite() && v > 0 } ?: 0.0 }
+                "active_calories" -> samples.sumOf { it.second.optDouble("calories", 0.0).takeIf { v -> v.isFinite() && v > 0 } ?: 0.0 }
+                else -> 0.0
             }
+            val value = if (key == "steps") steps.toDouble() else amount
+            if (value <= 0 || !value.isFinite()) continue
+            val previous = ownByHour[hour].orEmpty()
+            if (!ActivityOriginPolicy.needsUpsert(previous.map { it.value to it.to.epochSecond }, value, bucketEnd)) {
+                skipped += samples.size
+                if (reason.isEmpty()) reason = "already_present"
+                continue
+            }
+            if (key == "active_calories") kcals += hour to amount else hourly += Triple(hour, steps, amount)
         }
-        if (hourly.isEmpty()) { metrics.finish(key, skipped = skipped, reason = reason); return 0 }
+        for (decisions in dayDecisions.values) metrics.activityDay(key, decisions, preferred)
+        if (hourly.isEmpty() && kcals.isEmpty()) { metrics.finish(key, skipped = skipped, reason = reason); return 0 }
         val maxOwnVersion = existing.filter { it.pkg == ctx.packageName }.maxOfOrNull { it.version } ?: 0L
         val version = ActivityOriginPolicy.nextVersion(maxOwnVersion)
-        val stepCount = HcWriter.insertSteps(client, hourly, zone, version, observedThrough)
-        // The writer returns step records only; a distance-only successful call accepted all positive buckets.
-        val accepted = if (key == "steps") stepCount else hourly.size
+        val accepted = if (key == "active_calories") HcWriter.insertActiveCalories(client, kcals, zone, version, observedThrough)
+            else {
+                val count = HcWriter.insertSteps(client, hourly, zone, version, observedThrough)
+                if (key == "steps") count else hourly.size
+            }
         metrics.finish(key, accepted, skipped, reason)
         return accepted
     }

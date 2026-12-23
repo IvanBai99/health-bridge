@@ -330,28 +330,25 @@ object HcWriter {
             )
         }
 
-    /**
-     * 活动卡路里（云 `calories` 序列 = 活动消耗，小时桶）—— **只给“HC 当天为 0”的日子补**。
-     *
-     * 小米运动健康自己会写 ActiveCaloriesBurned，所以不做“见空就填”之外的任何写入，
-     * 否则同一天会有两份卡路里（和步数那个坑一模一样）。
-     */
+    /** Versioned own hourly activity calories; the worker checks conflicting origins before writing. */
     suspend fun insertActiveCalories(
         client: HealthConnectClient,
-        hourly: List<Pair<Long, Double>>, // (hourStart, kcal)
-        zone: ZoneId = ZoneId.systemDefault()
+        hourly: List<Pair<Long, Double>>,
+        zone: ZoneId = ZoneId.systemDefault(),
+        version: Long = 1L,
+        observedThrough: Long = Long.MAX_VALUE
     ): Int {
         if (hourly.isEmpty()) return 0
-        val recs = hourly.distinctBy { it.first }.map { (h, kcal) ->
+        val recs = hourly.distinctBy { it.first }.mapNotNull { (h, kcal) ->
+            val endTs = minOf(h + 3600, observedThrough)
+            if (endTs <= h || !kcal.isFinite() || kcal <= 0.0) return@mapNotNull null
             val s = Instant.ofEpochSecond(h)
-            val e = Instant.ofEpochSecond(h + 3600)
+            val e = Instant.ofEpochSecond(endTs)
             androidx.health.connect.client.records.ActiveCaloriesBurnedRecord(
-                startTime = s,
-                startZoneOffset = zone.rules.getOffset(s),
-                endTime = e,
-                endZoneOffset = zone.rules.getOffset(e),
+                startTime = s, startZoneOffset = zone.rules.getOffset(s),
+                endTime = e, endZoneOffset = zone.rules.getOffset(e),
                 energy = androidx.health.connect.client.units.Energy.kilocalories(kcal),
-                metadata = Metadata.autoRecorded(device, "hc-cloud-active-kcal-$h", 1L)
+                metadata = Metadata.autoRecorded(device, "hc-cloud-active-kcal-$h", version)
             )
         }
         for (chunk in recs.chunked(400)) {

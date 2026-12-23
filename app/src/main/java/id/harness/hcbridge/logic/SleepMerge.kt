@@ -78,7 +78,14 @@ object SleepMerge {
     /** [cover] 盖住了 [target] 多少比例（按 target 的时长算）。 */
     fun coverage(target: Session, cover: List<Session>): Double {
         if (target.duration <= 0L) return 0.0
-        val secs = cover.sumOf { minOf(target.end, it.end) - maxOf(target.start, it.start) }.coerceAtLeast(0L)
+        val clipped = cover.map { maxOf(target.start, it.start) to minOf(target.end, it.end) }
+            .filter { it.first < it.second }.sortedBy { it.first }
+        var secs = 0L
+        var through = target.start
+        for ((start, end) in clipped) {
+            secs += (end - maxOf(start, through)).coerceAtLeast(0L)
+            through = maxOf(through, end)
+        }
         return secs.toDouble() / target.duration.toDouble()
     }
 

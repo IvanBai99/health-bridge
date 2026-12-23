@@ -17,7 +17,7 @@
   <string name="ui_275f61ac657f">127.0.0.1:8765 · 需要 Bearer</string>
   <string name="ui_2902a33a8f8e">只显示已脱敏的运行与权限信息，不上传、不导出。</string>
   <string name="ui_2db18113f4a1">今日概览</string>
-  <string name="ui_2f2accd91870">默认保守补缺。启用后，其他非小米来源也有记录的日期可写入本应用的步数和对应距离；已有小米运动健康或旧桥接来源的日期仍会跳过。不会删除其他应用记录。</string>
+  <string name="ui_2f2accd91870">默认按小时保守补缺。启用后，步数和距离可与旧桥接及 OPPO 等其他来源共存；小米运动健康及本应用无法识别的旧记录仅阻挡重叠的小时。启用时请将 Health Bridge 在系统活动来源中排在旧桥接之前；其他应用记录不会删除，读取原始记录的应用可能看到重复。</string>
   <string name="ui_2fdb9813813f">生成本机诊断报告</string>
   <string name="ui_376df657e6c7">趋势</string>
   <string name="ui_38108eaa1d32">刷新</string>

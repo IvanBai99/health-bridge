@@ -89,6 +89,32 @@ object SleepMath {
         return "%s %d 段 · 共 %dh%02dm".format(label, segs.size, (total / 60).toInt(), (total % 60).toInt())
     }
 
+    data class NightSession(val end: String, val minutes: Double)
+
+    /** Pick the main session on the most recent wake date, never the maximum in a week. */
+    fun latestMainIndex(sessions: List<NightSession>): Int? {
+        val valid = sessions.indices.filter { sessions[it].end.length >= 10 && sessions[it].minutes.isFinite() && sessions[it].minutes > 0 }
+        val wakeDate = valid.maxOfOrNull { sessions[it].end.take(10) } ?: return null
+        return valid.filter { sessions[it].end.take(10) == wakeDate }
+            .maxWithOrNull(compareBy<Int> { sessions[it].minutes }.thenBy { sessions[it].end })
+    }
+
+    /** Measured asleep seconds only; unknown and awake gaps are not silently counted as sleep. */
+    fun measuredSleepMinutes(start: Long, end: Long, asleepSpans: List<Pair<Long, Long>>): Double? {
+        if (end <= start) return null
+        val clipped = asleepSpans.map { maxOf(start, it.first) to minOf(end, it.second) }
+            .filter { it.first < it.second }.sortedBy { it.first }
+        if (clipped.isEmpty()) return null
+        var total = 0L
+        var left = clipped.first().first
+        var right = clipped.first().second
+        for ((a, b) in clipped.drop(1)) {
+            if (a <= right) right = maxOf(right, b)
+            else { total += right - left; left = a; right = b }
+        }
+        return (total + right - left) / 60.0
+    }
+
     /** "9h16m" / "58m"（界面上"睡眠 x"的格式）。 */
     fun hhmm(minutes: Double): String {
         val m = minutes.toInt().coerceAtLeast(0)

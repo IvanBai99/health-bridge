@@ -389,4 +389,9 @@ class SleepMergeTest {
         assertTrue(plan.insert.isEmpty())
         assertEquals(0, plan.rewriteStages)
     }
+    @org.junit.Test fun overlappingForeignRecordsCountCoverageOnce() {
+        val target = SleepMerge.Session(0, 1000)
+        val covering = listOf(SleepMerge.Session(0, 400), SleepMerge.Session(0, 400), SleepMerge.Session(1100, 1200))
+        org.junit.Assert.assertEquals(0.4, SleepMerge.coverage(target, covering), 1e-6)
+    }
 }

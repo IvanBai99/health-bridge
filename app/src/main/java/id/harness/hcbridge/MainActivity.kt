@@ -454,7 +454,7 @@ class MainActivity : AppCompatActivity() {
         } ?: ""
         data.findViewById<TextView>(R.id.sleepSub).text =
             if (s.sleepWeek.isNotEmpty())
-                AppLanguage.t("近 ${s.sleepWeek.map { it.label }.distinct().size} 晚 · ${s.sleepWeek.size} 段$stageLine", "${s.sleepWeek.map { it.label }.distinct().size} nights · ${s.sleepWeek.size} sessions$stageLine")
+                AppLanguage.t("${s.sleepWakeDate.takeLast(5)} ${if (s.sleepMeasured) "实际睡眠" else "会话时长"} · 近 ${s.sleepWeek.map { it.label }.distinct().size} 晚$stageLine", "${s.sleepWakeDate.takeLast(5)} ${if (s.sleepMeasured) "asleep" else "session duration"} · ${s.sleepWeek.map { it.label }.distinct().size} nights$stageLine")
             else AppLanguage.t("近 7 天无记录", "No records in 7 days")
 
         val spo2Last = s.spo2.lastOrNull()
@@ -466,7 +466,7 @@ class MainActivity : AppCompatActivity() {
                 val sorted = s.spo2.sorted()
                 val base = sorted[sorted.size / 2]
                 val dips = s.spo2.count { it <= base - 3.0 }
-                AppLanguage.t("近 24h ${s.spo2.size} 样本 · 最低 ${"%.0f".format(s.spo2.min())}% · 掉点 $dips", "${s.spo2.size} samples in 24h · min ${"%.0f".format(s.spo2.min())}% · dips $dips")
+                AppLanguage.t("${s.spo2LatestAt.takeLast(8).take(5)} · 近 24h ${s.spo2.size} 样本 · 最低 ${"%.0f".format(s.spo2.min())}% · 掉点 $dips", "${s.spo2LatestAt.takeLast(8).take(5)} · ${s.spo2.size} samples in 24h · min ${"%.0f".format(s.spo2.min())}% · dips $dips")
             }
 
         data.findViewById<TextView>(R.id.stepsValue).text =
@@ -476,7 +476,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         data.findViewById<TextView>(R.id.stepsSub).text =
-            if (s.steps > 0) AppLanguage.t("今日 · %.1f km · %.0f kcal", "Today · %.1f km · %.0f kcal").format(s.distanceKm, s.kcal) else AppLanguage.t("今日暂无数据", "No data today")
+            if (s.steps > 0) AppLanguage.t("今日 · %.1f km · 活动 %.0f kcal", "Today · %.1f km · active %.0f kcal").format(s.distanceKm, s.activeKcal) else AppLanguage.t("今日暂无数据", "No data today")
 
 
         val latest = s.bodyLatest

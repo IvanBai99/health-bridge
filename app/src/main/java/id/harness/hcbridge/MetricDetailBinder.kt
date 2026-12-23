@@ -79,7 +79,7 @@ object MetricDetailBinder {
             }
             "sleep" -> {
                 big.text = hhmm(s.sleepMin)
-                sub.text = AppLanguage.t("最近一晚最长睡眠", "Longest sleep last night")
+                sub.text = AppLanguage.t("${s.sleepWakeDate} ${if (s.sleepMeasured) "实际睡眠" else "会话时长"}", "${s.sleepWakeDate} ${if (s.sleepMeasured) "asleep" else "session duration"}")
                 root.findViewById<View>(R.id.chartSleep)?.visibility = View.VISIBLE
                 caption.text = AppLanguage.t("近 ${s.sleepWeek.map { it.label }.distinct().size} 晚 · ${s.sleepWeek.size} 段（18:00→12:00）", "${s.sleepWeek.map { it.label }.distinct().size} nights · ${s.sleepWeek.size} sessions (18:00–12:00)")
                 val ch = root.findViewById<SleepBarsView>(R.id.chartSleep)

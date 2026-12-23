@@ -25,8 +25,8 @@ internal object MetricSyncUi {
 
     private fun reasonLabel(reason: String): String? = when (reason) {
         "official_source_present" -> AppLanguage.t("小米运动健康已有数据，保留原记录", "Mi Fitness data exists; preserved")
-        "legacy_bridge_present" -> AppLanguage.t("旧桥接应用已有数据，保留原记录", "Legacy bridge data exists; preserved")
-        "other_source_present" -> AppLanguage.t("其他来源已有数据，保守模式跳过", "Other source exists; conservative mode skipped")
+        "legacy_bridge_present" -> AppLanguage.t("旧桥接记录覆盖部分时段，保留原记录", "Legacy bridge overlaps some hours; preserved")
+        "other_source_present" -> AppLanguage.t("其他来源覆盖部分时段，保守模式跳过", "Other source overlaps hours; conservative mode skipped")
         "multiple_sources_preferred" -> AppLanguage.t("检测到其他来源；已按小米云优先策略处理", "Other sources detected; Xiaomi cloud preferred")
         "already_present" -> AppLanguage.t("对应记录已存在", "Record already exists")
         "source_read_incomplete" -> AppLanguage.t("来源读取不完整，为避免重复已保守处理", "Incomplete source read; safeguarded against duplicates")
@@ -74,7 +74,7 @@ internal object MetricSyncUi {
                 "conservative" -> append(AppLanguage.t(" · 保守补缺", " · Conservative"))
             }
             if (conflicts.isNotEmpty()) append("\n" + conflicts.joinToString(" · "))
-            format(AppLanguage.t("跳过日期", "Skipped dates"), "skipped_days")?.let { append("\n$it") }
+            format(AppLanguage.t("含跳过时段的日期", "Dates with skipped hours"), "skipped_days")?.let { append("\n$it") }
             append(AppLanguage.t("\n各来源覆盖日期可能重叠，不等于去重后的总天数。", "\nSource coverage dates may overlap; not a deduplicated total."))
         }
     }

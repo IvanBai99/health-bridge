@@ -94,4 +94,16 @@ class SleepMathTest {
         assertEquals("58m", SleepMath.hhmm(58.0))
         assertEquals("0m", SleepMath.hhmm(-5.0))
     }
+    @org.junit.Test fun latestMainSleepIsNotLongestOfWeekOrLatestNap() {
+        val sessions = listOf(SleepMath.NightSession("2026-01-01 11:00:00", 720.0),
+            SleepMath.NightSession("2026-01-02 11:30:00", 540.0),
+            SleepMath.NightSession("2026-01-02 13:00:00", 20.0))
+        org.junit.Assert.assertEquals(1, SleepMath.latestMainIndex(sessions))
+        org.junit.Assert.assertNull(SleepMath.latestMainIndex(emptyList()))
+    }
+    @org.junit.Test fun measuredSleepExcludesUnknownGapsAndOverlaps() {
+        org.junit.Assert.assertEquals(450.0, SleepMath.measuredSleepMinutes(0, 600 * 60L,
+            listOf(0L to 40 * 60L, 40 * 60L to 350 * 60L, 350 * 60L to 450 * 60L, 100L to 200L))!!, 0.001)
+        org.junit.Assert.assertNull(SleepMath.measuredSleepMinutes(0, 3600, emptyList()))
+    }
 }

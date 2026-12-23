@@ -28,17 +28,17 @@ internal class MetricLedger {
     fun anyFailed(): Boolean = entries.values.any { it.failed }
     fun failedKeys(): List<String> = entries.filterValues { it.failed }.keys.toList()
     fun failPending(reason: String) { for ((key, e) in entries) if (e.attempts > e.completed && !e.failed) fail(key, reason) }
-    fun activityDay(key: String, decision: ActivityOriginPolicy.Decision, preferred: Boolean) {
+    fun activityDay(key: String, decision: ActivityOriginPolicy.Decision, preferred: Boolean) =
+        activityDay(key, setOf(decision), preferred)
+    fun activityDay(key: String, decisions: Set<ActivityOriginPolicy.Decision>, preferred: Boolean) {
         val e = entries.getValue(key); e.mode = if (preferred) "xiaomi_cloud_preferred" else "conservative"
-        if (!decision.write) e.skippedDays++
-        when (decision) {
-            ActivityOriginPolicy.Decision.OFFICIAL -> e.officialDays++
-            ActivityOriginPolicy.Decision.LEGACY -> e.legacyDays++
-            ActivityOriginPolicy.Decision.OTHER, ActivityOriginPolicy.Decision.PREFERRED -> e.otherDays++
-            ActivityOriginPolicy.Decision.OWN_ONLY -> e.ownOnlyDays++
-            else -> Unit
-        }
-        if (decision.reason.isNotEmpty()) e.conflictReason = decision.reason
+        if (decisions.any { !it.write }) e.skippedDays++
+        if (ActivityOriginPolicy.Decision.OFFICIAL in decisions) e.officialDays++
+        if (ActivityOriginPolicy.Decision.LEGACY in decisions) e.legacyDays++
+        if (decisions.any { it == ActivityOriginPolicy.Decision.OTHER || it == ActivityOriginPolicy.Decision.PREFERRED }) e.otherDays++
+        if (ActivityOriginPolicy.Decision.OWN_ONLY in decisions) e.ownOnlyDays++
+        decisions.firstOrNull { !it.write && it.reason.isNotEmpty() }?.let { e.conflictReason = it.reason }
+            ?: decisions.firstOrNull { it.reason.isNotEmpty() }?.let { if (e.conflictReason.isEmpty()) e.conflictReason = it.reason }
     }
     fun json(): JSONObject = JSONObject().also { all ->
         for ((key, e) in entries) {
@@ -53,7 +53,7 @@ internal class MetricLedger {
             }
             val reason = when { e.failed -> e.errorReason; e.conflictReason.isNotEmpty() -> e.conflictReason; state == "not_run" -> "not_run"; else -> e.reason.takeUnless { it == "not_run" } ?: "" }
             val json = JSONObject().put("state", state).put("reason", reason).put("fetched", e.fetched).put("observed_ts", e.observed).put("upserted", e.upserted).put("skipped", e.skipped)
-            if (key == "steps" || key == "distance") json.put("mode", e.mode).put("skipped_days", e.skippedDays).put("official_days", e.officialDays).put("legacy_days", e.legacyDays).put("other_days", e.otherDays).put("own_only_days", e.ownOnlyDays)
+            if (key == "steps" || key == "distance" || key == "active_calories") json.put("mode", e.mode).put("skipped_days", e.skippedDays).put("official_days", e.officialDays).put("legacy_days", e.legacyDays).put("other_days", e.otherDays).put("own_only_days", e.ownOnlyDays)
             all.put(key, json)
         }
     }

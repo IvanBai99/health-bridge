@@ -38,4 +38,31 @@ class ActivityOriginPolicyTest {
         assertEquals(7200L, ActivityOriginPolicy.hourEnd(7200L))
     }
     @Test(expected = IllegalArgumentException::class) fun versionOverflowRejected() { ActivityOriginPolicy.nextVersion(Long.MAX_VALUE) }
+    @Test fun legacyRecordDoesNotBlockLaterHours() {
+        val old = ActivityOriginPolicy.OriginSpan(0, 3600L, "id.harness.hcbridge.local", "old")
+        assertEquals(ActivityOriginPolicy.Decision.LEGACY, ActivityOriginPolicy.assessBucket(listOf(old), 0, 3600, "steps", own, false))
+        assertEquals(ActivityOriginPolicy.Decision.NONE, ActivityOriginPolicy.assessBucket(listOf(old), 3600, 7200, "steps", own, false))
+        assertEquals(ActivityOriginPolicy.Decision.PREFERRED, ActivityOriginPolicy.assessBucket(listOf(old), 0, 3600, "steps", own, true))
+    }
+    @Test fun preferredStillBlocksOfficialAndUnidentifiedOwnOverlaps() {
+        val official = ActivityOriginPolicy.OriginSpan(0, 86400, "com.mi.health", null)
+        val legacyOwn = ActivityOriginPolicy.OriginSpan(0, 3600, own, "hc-cloud-steps-day-0")
+        assertEquals(ActivityOriginPolicy.Decision.OFFICIAL, ActivityOriginPolicy.assessBucket(listOf(official), 3600, 7200, "steps", own, true))
+        assertEquals(ActivityOriginPolicy.Decision.LEGACY, ActivityOriginPolicy.assessBucket(listOf(legacyOwn), 0, 3600, "steps", own, true))
+    }
+    @Test fun caloriesAreVersionedAndUpdateWithinTheSameHour() {
+        val saved = ActivityOriginPolicy.OriginSpan(3600, 4200, own, "hc-cloud-active-kcal-3600")
+        assertTrue(ActivityOriginPolicy.recognizedId(saved.clientId, "active_calories", saved.from))
+        assertEquals(ActivityOriginPolicy.Decision.OWN_ONLY, ActivityOriginPolicy.assessBucket(listOf(saved), 3600, 4500, "active_calories", own, false))
+        assertTrue(ActivityOriginPolicy.needsUpsert(listOf(12.0 to 4200L), 18.0, 4500))
+        assertTrue(ActivityOriginPolicy.needsUpsert(listOf(12.0 to 4200L), 12.0, 4500))
+        assertFalse(ActivityOriginPolicy.needsUpsert(listOf(18.0 to 4500L), 18.0, 4500))
+        assertEquals(2L, ActivityOriginPolicy.nextVersion(1L))
+        assertEquals(ActivityOriginPolicy.Decision.NONE, ActivityOriginPolicy.assessBucket(listOf(saved), 7200, 10800, "active_calories", own, false))
+    }
+    @Test fun conservativeCaloriesDoNotDuplicateOverlappingOtherSource() {
+        val source = ActivityOriginPolicy.OriginSpan(3600, 4000, phone, null)
+        assertEquals(ActivityOriginPolicy.Decision.OTHER, ActivityOriginPolicy.assessBucket(listOf(source), 3600, 4200, "active_calories", own, false))
+        assertEquals(ActivityOriginPolicy.Decision.NONE, ActivityOriginPolicy.assessBucket(listOf(source), 7200, 10800, "active_calories", own, false))
+    }
 }
