@@ -34,7 +34,7 @@ class MetricSyncUiTest {
         assertTrue(summary.contains("小米运动健康 1 天"))
         assertTrue(summary.contains("旧桥接应用 2 天"))
         assertTrue(summary.contains("其他来源 3 天"))
-        assertTrue(summary.contains("跳过日期 3 天"))
+        assertTrue(summary.contains("含跳过时段的日期 3 天"))
         assertTrue(summary.contains("可能重叠"))
     }
 }
