@@ -6,7 +6,11 @@ An experimental Android bridge that imports supported Xiaomi health-cloud record
 
 > **Acknowledgment:** Health Bridge is a modified **fork** of [OhiyoX/xiaomi-health-connect-bridge](https://github.com/OhiyoX/xiaomi-health-connect-bridge), originally authored by OhiyoX. The changes in this fork build on upstream commit [9738511](https://github.com/OhiyoX/xiaomi-health-connect-bridge/commit/9738511c4869d9a4711ccda64e9b2f619a39795b). The original MIT license and copyright notice are preserved in [LICENSE](LICENSE); third-party protocol references and notices are preserved in [NOTICE.md](NOTICE.md). This is not an official Xiaomi or Google product.
 
-## What's different in 0.9.3
+## What's different in 0.9.4
+
+- Fixed the Xiaomi account login page's loading issue: the official page's essential scripts/styles are served from a dedicated Xiaomi CDN. The new rule allows only verified HTTPS static-resource paths on that exact host for GET/HEAD subrequests; login navigation and credential-host rules remain unchanged. Actual account sign-in still requires device verification.
+
+### 0.9.3 features
 
 - Redesigned light/dark dashboard and adaptive launcher icon, Chinese/English interface.
 - QR sign-in and a user-controlled Xiaomi HTTPS sign-in page; account sessions are encrypted on-device.
@@ -50,6 +54,10 @@ The release output is unsigned unless you configure your own signing key. Keep s
 ### Verification
 
 Version 0.9.3 was built successfully with the above tasks. **549 JVM unit tests across 47 suites passed**, release lint passed and the instrumentation-test APK compiled. The app's release manifest and APK signature were checked. No Xiaomi account, physical wearable, Android runtime UI, live Health Connect write or real device end-to-end benchmark was exercised by the build environment. The China-region Mi Fitness / Mi Band 11 Ceramic Edition target is a use case, not a universal compatibility claim.
+
+## Automated releases
+
+See [RELEASE.md](RELEASE.md) for the tag-triggered GitHub Actions build and signed beta release workflow, including one-time private signing configuration.
 
 ## License and credit
 

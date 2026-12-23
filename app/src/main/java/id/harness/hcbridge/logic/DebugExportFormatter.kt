@@ -50,6 +50,9 @@ internal object DebugExportFormatter {
     }
 
     private fun classify(value: String): String {
+        if (value in setOf("WEB_LOGIN_LOAD_TIMEOUT", "WEB_LOGIN_NAVIGATION_BLOCKED",
+                "WEB_LOGIN_SCRIPT_RESOURCE_BLOCKED", "WEB_LOGIN_STYLE_RESOURCE_BLOCKED",
+                "WEB_LOGIN_HTTP_ERROR", "WEB_LOGIN_TLS_ERROR", "WEB_LOGIN_NETWORK_ERROR")) return value.lowercase()
         val lower = value.lowercase()
         val http = Regex("\\bhttp(?: error)?[ :]+(401|403|404|408|429|500|502|503|504)\\b", RegexOption.IGNORE_CASE)
             .find(value)?.groupValues?.get(1)

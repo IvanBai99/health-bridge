@@ -19,6 +19,7 @@ import android.widget.TextView
 import id.harness.hcbridge.logic.LoginCookie
 import id.harness.hcbridge.logic.XiaomiHostPolicy
 import java.io.ByteArrayInputStream
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** The user enters credentials only on Xiaomi's own HTTPS page. No password fields or JS bridge. */
 class WebLoginActivity : Activity() {
@@ -27,6 +28,30 @@ class WebLoginActivity : Activity() {
     private lateinit var complete: Button
     private var ready = false
     private var successful = false
+    private var pageFailed = false
+    private val blockedScript = AtomicBoolean(false)
+    private val blockedStyle = AtomicBoolean(false)
+    private val loadTimeout = Runnable {
+        if (!successful && !isFinishing && !isDestroyed && !pageFailed) {
+            if (!ready) failPage(R.string.auth_web_timeout, "WEB_LOGIN_LOAD_TIMEOUT")
+            else status.text = getString(R.string.auth_web_loading_help)
+        }
+    }
+
+    private fun armLoadTimeout() {
+        status.removeCallbacks(loadTimeout)
+        status.postDelayed(loadTimeout, 30_000L)
+    }
+    private fun failPage(message: Int, code: String) {
+        pageFailed = true
+        ready = false
+        complete.isEnabled = false
+        status.removeCallbacks(loadTimeout)
+        web.stopLoading()
+        status.text = getString(message)
+        AppLog.log(applicationContext, "login", code)
+    }
+
 
     override fun attachBaseContext(newBase: android.content.Context) {
         AppLanguage.restore(newBase)
@@ -68,13 +93,21 @@ class WebLoginActivity : Activity() {
         web.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(v: WebView, req: WebResourceRequest): Boolean {
                 val blocked = !XiaomiHostPolicy.allows(req.url.toString())
-                if (blocked && req.isForMainFrame) status.text = getString(R.string.auth_blocked)
+                if (blocked && req.isForMainFrame) failPage(R.string.auth_blocked, "WEB_LOGIN_NAVIGATION_BLOCKED")
                 return blocked
             }
             override fun shouldInterceptRequest(v: WebView, req: WebResourceRequest): WebResourceResponse? {
                 // WebView only reports the initial resource URL, not all redirect hops.
                 // Cookies are also restricted to first-party and TLS errors fail closed by default.
-                if (XiaomiHostPolicy.allows(req.url.toString())) return null
+                if (XiaomiHostPolicy.allowsWebResource(req.url.toString(), req.method, req.isForMainFrame)) return null
+                if (!req.isForMainFrame) {
+                    // No URL, query, cookie, exception, or credential is written to the log.
+                    val path = req.url.path.orEmpty()
+                    if (path.endsWith(".js", ignoreCase = true) && blockedScript.compareAndSet(false, true))
+                        AppLog.log(applicationContext, "login", "WEB_LOGIN_SCRIPT_RESOURCE_BLOCKED")
+                    if (path.endsWith(".css", ignoreCase = true) && blockedStyle.compareAndSet(false, true))
+                        AppLog.log(applicationContext, "login", "WEB_LOGIN_STYLE_RESOURCE_BLOCKED")
+                }
                 return WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden",
                     mapOf("Cache-Control" to "no-store"), ByteArrayInputStream(ByteArray(0)))
             }
@@ -82,35 +115,36 @@ class WebLoginActivity : Activity() {
                 ready = false
                 complete.isEnabled = false
                 if (url == null || !XiaomiHostPolicy.allows(url)) {
-                    v.stopLoading()
                     v.visibility = android.view.View.INVISIBLE
-                    status.text = getString(R.string.auth_blocked)
+                    failPage(R.string.auth_blocked, "WEB_LOGIN_NAVIGATION_BLOCKED")
                 } else {
+                    pageFailed = false
                     v.visibility = android.view.View.VISIBLE
+                    status.text = getString(R.string.auth_web_loading)
+                    armLoadTimeout()
                 }
             }
             override fun onPageFinished(v: WebView, url: String?) {
                 if (url == null || !XiaomiHostPolicy.allows(url)) {
-                    v.stopLoading()
                     v.visibility = android.view.View.INVISIBLE
-                    complete.isEnabled = false
+                    failPage(R.string.auth_blocked, "WEB_LOGIN_NAVIGATION_BLOCKED")
                     return
                 }
+                if (pageFailed || successful) return
                 ready = true
                 complete.isEnabled = true
                 status.text = getString(R.string.auth_web_instruction)
             }
+            override fun onReceivedHttpError(v: WebView, req: WebResourceRequest, response: WebResourceResponse) {
+                if (req.isForMainFrame) failPage(R.string.auth_web_error, "WEB_LOGIN_HTTP_ERROR")
+            }
             override fun onReceivedSslError(v: WebView, handler: SslErrorHandler, error: SslError) {
                 handler.cancel()
-                ready = false
-                complete.isEnabled = false
-                status.text = getString(R.string.auth_web_error)
+                failPage(R.string.auth_web_error, "WEB_LOGIN_TLS_ERROR")
             }
             override fun onReceivedError(v: WebView, req: WebResourceRequest, err: WebResourceError) {
                 if (req.isForMainFrame) {
-                    ready = false
-                    complete.isEnabled = false
-                    status.text = getString(R.string.auth_web_error)
+                    failPage(R.string.auth_web_error, "WEB_LOGIN_NETWORK_ERROR")
                 }
             }
         }
@@ -137,9 +171,11 @@ class WebLoginActivity : Activity() {
             }
         }
         // A previous abandoned sign-in must not accidentally be reused.
+        status.text = getString(R.string.auth_web_loading)
+        armLoadTimeout()
         cookies.removeAllCookies {
             cookies.flush()
-            if (!isFinishing && !isDestroyed) {
+            if (!isFinishing && !isDestroyed && !pageFailed) {
                 android.webkit.WebStorage.getInstance().deleteAllData()
                 web.clearCache(true)
                 val english = resources.configuration.locales[0].language == "en"
@@ -150,6 +186,7 @@ class WebLoginActivity : Activity() {
 
     private fun clearWebSession() {
         if (::web.isInitialized) {
+            status.removeCallbacks(loadTimeout)
             web.stopLoading()
             web.clearHistory()
             web.clearFormData()

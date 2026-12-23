@@ -1,0 +1,147 @@
+name: Android build and signed release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+# The build job never receives signing credentials or a write-capable token.
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout exact revision
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Set up JDK 17
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install Android tools
+        shell: bash
+        run: |
+          set +o pipefail
+          yes | sdkmanager --licenses >/dev/null
+          set -o pipefail
+          sdkmanager "platforms;android-36" "build-tools;35.0.0"
+      - name: Build and run JVM tests
+        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleRelease :app:assembleDebugAndroidTest
+      - name: Prepare unsigned APK
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/release/app-release-unsigned.apk dist/Health-Bridge-unsigned.apk
+          (cd dist && sha256sum Health-Bridge-unsigned.apk > Health-Bridge-unsigned.apk.sha256)
+      - name: Save unsigned build artifact
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: health-bridge-unsigned
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Save unit test reports
+        if: always()
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: unit-test-reports
+          path: app/build/test-results/testDebugUnitTest/
+          if-no-files-found: warn
+          retention-days: 14
+
+  release:
+    # Never execute signing on a pull request or on an ordinary branch push.
+    if: github.repository == 'IvanBai99/health-bridge' && startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Check signing configuration
+        id: signing
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.HEALTH_BRIDGE_KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.HEALTH_BRIDGE_KEYSTORE_PASSWORD }}
+        run: |
+          if [[ -z "$KEYSTORE_B64" || -z "$KEYSTORE_PASSWORD" ]]; then
+            echo "Signing secrets have not been configured. The tested unsigned artifact is available in the build job; no Release is published." >> "$GITHUB_STEP_SUMMARY"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Download tested build
+        if: steps.signing.outputs.ready == 'true'
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: health-bridge-unsigned
+          path: dist
+      - name: Set up JDK 17
+        if: steps.signing.outputs.ready == 'true'
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install signing tools
+        if: steps.signing.outputs.ready == 'true'
+        shell: bash
+        run: |
+          set +o pipefail
+          yes | sdkmanager --licenses >/dev/null
+          set -o pipefail
+          sdkmanager "build-tools;35.0.0"
+      - name: Sign and verify APK
+        if: steps.signing.outputs.ready == 'true'
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.HEALTH_BRIDGE_KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.HEALTH_BRIDGE_KEYSTORE_PASSWORD }}
+          EXPECTED_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Expected vMAJOR.MINOR.PATCH tag"; exit 1; }
+          umask 077
+          signing="$(mktemp -d)"
+          trap 'rm -rf "$signing"' EXIT
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$signing/release.p12"
+          printf '%s\n' "$KEYSTORE_PASSWORD" > "$signing/password"
+          cd dist
+          sha256sum -c Health-Bridge-unsigned.apk.sha256
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          version="$("$bt/aapt" dump badging Health-Bridge-unsigned.apk | sed -n "s/.*versionName='\([^']*\)'.*/\1/p" | head -1)"
+          [[ "v$version" == "$EXPECTED_TAG" ]] || { echo "Tag and APK version mismatch"; exit 1; }
+          output="Health-Bridge-${version}-release.apk"
+          "$bt/zipalign" -p -f 4 Health-Bridge-unsigned.apk "$signing/aligned.apk"
+          "$bt/apksigner" sign --ks "$signing/release.p12" --ks-key-alias healthbridge --ks-pass "file:$signing/password" --out "$output" "$signing/aligned.apk"
+          "$bt/apksigner" verify --verbose --print-certs "$output"
+          "$bt/zipalign" -c -p 4 "$output"
+          sha256sum "$output" > "$output.sha256"
+      - name: Publish signed beta release
+        if: steps.signing.outputs.ready == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="${EXPECTED_TAG#v}"
+          apk="dist/Health-Bridge-${version}-release.apk"
+          if gh release view "$EXPECTED_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release already exists. Refusing to replace existing assets." >&2
+            exit 1
+          fi
+          gh release create "$EXPECTED_TAG" "$apk" "$apk.sha256" \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease \
+            --title "Health Bridge $EXPECTED_TAG (beta)" \
+            --notes "Built from this exact tag after JVM tests and release lint. Signed APK and SHA-256 checksum attached. Experimental: real-device login and Health Connect synchronization require device verification."

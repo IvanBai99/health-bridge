@@ -10,4 +10,7 @@
     <string name="auth_session_missing">尚未取得登录会话，请先完成官方页面登录。</string>
     <string name="auth_saved">登录会话已加密保存，已请求同步。</string>
     <string name="auth_save_failed">登录或加密保存失败，请重试。</string>
+    <string name="auth_web_loading">正在加载小米官方登录页…</string>
+    <string name="auth_web_timeout">登录页加载超时，请返回重试或改用二维码登录。</string>
+    <string name="auth_web_loading_help">如果登录页仍然空白或一直转圈，请返回重试，或改用二维码。完成官方登录后再点击确认。</string>
 </resources>

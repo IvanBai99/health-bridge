@@ -10,4 +10,7 @@
     <string name="auth_session_missing">No sign-in session yet. Complete sign-in on the official page first.</string>
     <string name="auth_saved">The sign-in session is encrypted and saved. Sync requested.</string>
     <string name="auth_save_failed">Sign-in or encrypted storage failed. Please try again.</string>
+    <string name="auth_web_loading">Loading the official Xiaomi sign-in page…</string>
+    <string name="auth_web_timeout">Sign-in page loading timed out. Go back to retry or use QR sign-in.</string>
+    <string name="auth_web_loading_help">If the page is still blank or loading, go back to retry or use QR sign-in. Confirm only after completing official sign-in.</string>
 </resources>

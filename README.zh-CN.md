@@ -6,7 +6,11 @@ Health Bridge 是 Android 端实验性健康数据桥接应用。它从小米健
 
 > **来源声明：本项目并非从零开发。** 它是 [OhiyoX/xiaomi-health-connect-bridge](https://github.com/OhiyoX/xiaomi-health-connect-bridge) 的修改版 Fork，基于原项目提交 [9738511](https://github.com/OhiyoX/xiaomi-health-connect-bridge/commit/9738511c4869d9a4711ccda64e9b2f619a39795b)。原作者为 OhiyoX，原始 MIT 版权和许可证完整保留于 [LICENSE](LICENSE)，协议实现的第三方参考资料及许可声明保留于 [NOTICE.md](NOTICE.md)。本项目与小米、Google 无官方关联。
 
-## 0.9.3 改进
+## 0.9.4 修复
+
+小米官方账号登录页使用独立 CDN 载入必要的脚本与样式，0.9.3 的限制导致页面一直加载。新版仅允许该精确官方 CDN 主机的已确认 HTTPS 静态资源路径（GET/HEAD 子资源），不改变认证页面导航或凭据域名限制。实际登录仍需真机验证。
+
+### 0.9.3 改进
 
 | 功能 | 改进点 |
 | --- | --- |
@@ -46,6 +50,10 @@ Health Bridge 是 Android 端实验性健康数据桥接应用。它从小米健
 发布 APK 需要使用自己的签名密钥。签名密钥、账号信息、调试日志、本机 SDK 配置与构建产物不能提交仓库。
 
 0.9.3 已完成构建，549 项 JVM 单测、release lint 和 Android 测试 APK 编译通过；**尚无本构建环境的真机登录、Health Connect 写入、UI 运行或端到端速度验证**。适配国行小米手环 11 陶瓷版是目标场景，不代表已经验证所有设备或账号地区。去除了原项目唤醒阶段固定 25 秒等待和冗余请求，实际速度以设备日志为准。
+
+## 自动构建与 Release
+
+详见 [RELEASE.md](RELEASE.md)：版本标签触发测试、编译、验签并发布 beta APK；签名配置由仓库主人保管，不提交密钥。
 
 ## 致谢与免责
 

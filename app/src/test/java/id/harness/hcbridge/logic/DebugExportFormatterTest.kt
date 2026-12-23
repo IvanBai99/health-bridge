@@ -32,4 +32,12 @@ class DebugExportFormatterTest {
         assertTrue(out.contains("diagnostic=tls"))
         assertTrue(out.contains("heart_rate state=updated"))
     }
+    @Test fun safeWebLoginCodesSurviveSanitization() {
+        val logs = listOf("12-23 12:39:46 [login] WEB_LOGIN_SCRIPT_RESOURCE_BLOCKED",
+            "12-23 12:39:47 [login] WEB_LOGIN_NETWORK_ERROR https://example.org/?token=SECRET")
+        val text = DebugExportFormatter.render(null, emptyList(), logs, 1797990000)
+        assertTrue(text.contains("web_login_script_resource_blocked"))
+        assertFalse(text.contains("SECRET"))
+        assertFalse(text.contains("example.org"))
+    }
 }

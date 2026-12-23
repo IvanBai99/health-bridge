@@ -34,3 +34,6 @@ __pycache__/
 .env
 HealthBridge-debug-*.txt
 app-sync-status.json
+
+# Kotlin local compiler state
+.kotlin/
